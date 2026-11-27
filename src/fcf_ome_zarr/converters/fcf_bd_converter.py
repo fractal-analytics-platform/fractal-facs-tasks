@@ -67,12 +67,11 @@ def fcf_bd_converter(
             folder containing the exported TIFF files, or a `.cvw` waveform
             file.
         fcs_file_path: Path to the FCS file of the same recording. If provided,
-            all its events are saved as the "fcs_events" feature table.
-            All its TEXT keywords are saved under "fcs_text" in a
-            "fcs_metadata.json" file next to the image "zarr.json".
+            all its events are saved as the "fcs_events" feature table,
+            while its metadata is saved under in a "fcs_metadata.json" file
+            next to the image "zarr.json".
         zarr_name: Name of the output OME-Zarr, without the ".ome.zarr"
-            extension. Used for the plate if `fake_a_plate` is True, otherwise
-            for the image. If None, the name of the TIFF folder or of the
+            extension. If None, the name of the TIFF folder or of the
             `.cvw` file is used, with special characters replaced by underscores.
         overwrite (bool): Whether to overwrite an existing OME-Zarr image.
             Defaults to True.
