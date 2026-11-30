@@ -228,7 +228,7 @@
       "tags": [
         "FACS"
       ],
-      "docs_info": "### Purpose\n- Convert data from BD S8 and A8 Flow Cytometers (TIFF files) to OME-Zarr format.\n- Supports TIFFs extracted with the standalone BD image extractor or the FlowJo plugin.\n- Optionally store the event data of the matching FCS file as a feature table, and its\n  TEXT keywords as a JSON file.\n\n### Outputs\n- A single mosaic OME-Zarr file containing all converted images. Optionally in plate format\n- Images are stored as float32, or optionally as uint16 (values clipped to [0, 8] and\n  scaled to the full uint16 range)\n- If an FCS file is provided, an \"fcs_events\" feature table with the raw values of all\n  events, indexed by \"event_index\" (matching the FOV ROI names), and a \"fcs_metadata.json\"\n  file next to the image \"zarr.json\" with all FCS TEXT keywords under \"fcs_text\".\n\n### Limitations\n- POC implementation, only tested on one S8 and one A8 dataset\n- FCS values are stored as float32, integer parameters need to be reinterpreted\n",
+      "docs_info": "### Purpose\n- Convert data from BD S8 and A8 Flow Cytometers (TIFF files) to OME-Zarr format.\n- Supports TIFFs extracted with the standalone BD image extractor or the FlowJo plugin.\n- Optionally store the event data of the matching FCS file as a feature table, and its\n  TEXT keywords as a JSON file. For `.cvw` input, the FCS file with the same name in the\n  same folder is used if none is given.\n- In strict mode, the conversion fails if no FCS file is given or found.\n\n### Outputs\n- A single mosaic OME-Zarr file containing all converted images. Optionally in plate format\n- Images are stored as float32, or optionally as uint16 (values clipped to [0, 8] and\n  scaled to the full uint16 range)\n- If an FCS file is provided, an \"fcs_events\" feature table with the raw values of all\n  events, indexed by \"event_index\" (matching the FOV ROI names), and a \"fcs_metadata.json\"\n  file next to the image \"zarr.json\" with all FCS TEXT keywords under \"fcs_text\".\n\n### Limitations\n- POC implementation, only tested on one S8 and one A8 dataset\n- FCS values are stored as float32, integer parameters need to be reinterpreted\n",
       "type": "converter_non_parallel",
       "executable_non_parallel": "converters/fcf_bd_converter.py",
       "meta_non_parallel": {
@@ -280,6 +280,12 @@
                   }
                 ],
                 "title": "Storage"
+              },
+              "strict_mode": {
+                "default": false,
+                "description": "Whether to raise an error if an expected input is missing, such as the FCS file.\nIf False, a warning is logged instead.",
+                "title": "Strict Mode",
+                "type": "boolean"
               },
               "convert_first_n_events": {
                 "anyOf": [
@@ -363,7 +369,7 @@
             ],
             "default": null,
             "title": "Fcs File Path",
-            "description": "Path to the FCS file of the same recording. If provided, all its events are saved as the \"fcs_events\" feature table, while its metadata is saved under in a \"fcs_metadata.json\" file next to the image \"zarr.json\"."
+            "description": "Path to the FCS file of the same recording. If provided, all its events are saved as the \"fcs_events\" feature table, while its metadata is saved under in a \"fcs_metadata.json\" file next to the image \"zarr.json\". If None, the task will look for it in the same folder as input_path."
           },
           "zarr_name": {
             "anyOf": [
@@ -394,6 +400,7 @@
                 "mode": "Chunks",
                 "target_chunk_size": 512
               },
+              "strict_mode": false,
               "convert_first_n_events": null
             },
             "title": "Advanced Parameters",

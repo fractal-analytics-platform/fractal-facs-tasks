@@ -10,7 +10,7 @@ import tifffile
 from ngio import open_ome_zarr_container, open_ome_zarr_plate
 
 from fcf_ome_zarr.constants import FCS_METADATA_FILE
-from fcf_ome_zarr.converters.fcf_bd_converter import fcf_bd_converter
+from fcf_ome_zarr.converters.fcf_bd_converter import _find_fcs_file, fcf_bd_converter
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
     Chunks,
@@ -332,10 +332,43 @@ def test_converter_writes_fcs_metadata(
     assert metadata == {"fcs_text": flowio.FlowData(fcs_path, only_text=True).text}
 
 
-def test_converter_without_fcs_writes_no_fcs_table(
-    tmp_path: Path, example_bd_dataset: ExampleBDDataset
+def test_converter_without_fcs_warns_and_writes_no_fcs_table(
+    tmp_path: Path,
+    example_bd_dataset: ExampleBDDataset,
+    caplog: pytest.LogCaptureFixture,
 ):
     ome_zarr = open_ome_zarr_container(
         run_converter(tmp_path, example_bd_dataset.tiff_dir)
     )
     assert "fcs_events" not in ome_zarr.list_tables()
+    assert "No FCS file given or found" in caplog.text
+
+
+def test_strict_mode_without_fcs_raises(
+    tmp_path: Path, example_bd_dataset: ExampleBDDataset
+):
+    with pytest.raises(FileNotFoundError, match="No FCS file given or found"):
+        fcf_bd_converter(
+            input_path=str(example_bd_dataset.tiff_dir),
+            zarr_dir=str(tmp_path),
+            advanced_parameters=AdvancedBDConverterParameters(strict_mode=True),
+        )
+
+
+def test_missing_fcs_file_raises(tmp_path: Path, example_bd_dataset: ExampleBDDataset):
+    with pytest.raises(FileNotFoundError, match="not found"):
+        fcf_bd_converter(
+            input_path=str(example_bd_dataset.tiff_dir),
+            zarr_dir=str(tmp_path),
+            fcs_file_path=str(tmp_path / "missing.fcs"),
+        )
+
+
+def test_fcs_file_found_next_to_cvw(tmp_path: Path):
+    cvw_path = tmp_path / "recording.cvw"
+    cvw_path.touch()
+    (tmp_path / "recording.fcs").touch()
+
+    assert (
+        _find_fcs_file(cvw_path, None, strict_mode=True) == tmp_path / "recording.fcs"
+    )

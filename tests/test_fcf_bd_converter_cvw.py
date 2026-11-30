@@ -46,6 +46,8 @@ def test_cvw_input_matches_tiffs(tmp_path: Path, dataset: CvwDataset):
     assert [roi.name for roi in rois] == [str(i) for i in range(n_events)]
     assert image.pixel_size.y == pytest.approx(60 / 104 / 1.2)
     assert image.pixel_size.x == pytest.approx(60 / 104)
+    # The FCS file next to the .cvw file is found automatically
+    assert "fcs_events" in ome_zarr.list_tables()
 
     for event, tiff_path in compared_events(dataset.tiff_dir):
         expected = read_tiff(tiff_path)

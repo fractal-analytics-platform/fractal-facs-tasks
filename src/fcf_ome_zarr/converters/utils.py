@@ -60,6 +60,11 @@ class AdvancedBDConverterParameters(BaseModel):
     tile per chunk. Chunks and shards always hold all channels and a whole number of
     tiles.
     """
+    strict_mode: bool = False
+    """
+    Whether to raise an error if an expected input is missing, such as the FCS file.
+    If False, a warning is logged instead.
+    """
     convert_first_n_events: Optional[PositiveInt] = None
     """
     If provided, only the first N events are converted: the first N TIFF files of the

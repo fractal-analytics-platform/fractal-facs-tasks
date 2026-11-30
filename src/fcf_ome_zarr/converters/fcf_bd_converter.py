@@ -69,7 +69,8 @@ def fcf_bd_converter(
         fcs_file_path: Path to the FCS file of the same recording. If provided,
             all its events are saved as the "fcs_events" feature table,
             while its metadata is saved under in a "fcs_metadata.json" file
-            next to the image "zarr.json".
+            next to the image "zarr.json". If None, the task will look for it
+            in the same folder as input_path.
         zarr_name: Name of the output OME-Zarr, without the ".ome.zarr"
             extension. If None, the name of the TIFF folder or of the
             `.cvw` file is used, with special characters replaced by underscores.
@@ -83,6 +84,9 @@ def fcf_bd_converter(
     storage = advanced_parameters.storage
 
     logging.info(f"Processing {input_path=}")
+    fcs_path = _find_fcs_file(
+        Path(input_path), fcs_file_path, advanced_parameters.strict_mode
+    )
     source = _open_source(Path(input_path), advanced_parameters.convert_first_n_events)
     layout = source.layout
 
@@ -164,14 +168,14 @@ def fcf_bd_converter(
         IMAGE_ROI_TABLE, image_roi_table, overwrite=overwrite, backend=TABLE_BACKEND
     )
 
-    if fcs_file_path is not None:
+    if fcs_path is not None:
         ome_zarr_container.add_table(
             FCS_EVENTS_TABLE,
-            read_fcs_events(Path(fcs_file_path)),
+            read_fcs_events(fcs_path),
             overwrite=overwrite,
             backend=TABLE_BACKEND,
         )
-        write_fcs_metadata(Path(fcs_file_path), zarr_url / FCS_METADATA_FILE)
+        write_fcs_metadata(fcs_path, zarr_url / FCS_METADATA_FILE)
 
     ngio_image.consolidate(mode="auto")
     # Set contrast limits for viewers
@@ -180,6 +184,33 @@ def fcf_bd_converter(
     return {
         "image_list_updates": [{"zarr_url": str(zarr_url), "attributes": attributes}]
     }
+
+
+def _find_fcs_file(
+    input_path: Path, fcs_file_path: Optional[str], strict_mode: bool
+) -> Optional[Path]:
+    """Return the FCS file of the recording, or None if there is none.
+
+    If no path is given, a `.cvw` input uses the FCS file with the same name next
+    to it. Without an FCS file, raises in strict mode and warns otherwise.
+    """
+    if fcs_file_path is not None:
+        fcs_path = Path(fcs_file_path)
+        if not fcs_path.is_file():
+            raise FileNotFoundError(f"FCS file {fcs_path} not found")
+        return fcs_path
+
+    if input_path.suffix == ".cvw":
+        fcs_path = input_path.with_suffix(".fcs")
+        if fcs_path.is_file():
+            logging.info(f"Using FCS file {fcs_path} found next to the .cvw file")
+            return fcs_path
+
+    message = f"No FCS file given or found for {input_path}"
+    if strict_mode:
+        raise FileNotFoundError(message)
+    logging.warning(f"{message}, the FCS events are not saved")
+    return None
 
 
 def float_to_uint16(img: np.ndarray) -> np.ndarray:
