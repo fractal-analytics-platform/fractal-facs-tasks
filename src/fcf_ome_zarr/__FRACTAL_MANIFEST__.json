@@ -115,7 +115,7 @@
     {
       "name": "Label to Event",
       "category": "Measurement",
-      "docs_info": "### Purpose\n- Link the labels of an existing label image (e.g. from a segmentation task of another package) to their FCS events.\n- Each label must lie entirely within a single FOV of the \"FOV_ROI_table\".\n\n### Outputs\n- A \"<label_name>_to_event\" feature table mapping each label to its FCS event (\"event_index\" column)\n",
+      "docs_info": "### Purpose\n- Link the labels of an existing label image (e.g. from a segmentation task of another package) to their FCS events.\n\n### Outputs\n- A \"<label_name>_to_event\" feature table mapping each label to its FCS event (\"event_index\" column)\n",
       "type": "parallel",
       "executable_parallel": "label_to_event_task.py",
       "args_schema_parallel": {
@@ -197,7 +197,7 @@
     {
       "name": "Invert Channel",
       "category": "Image Processing",
-      "docs_info": "### Purpose\n- Invert one channel of the mosaic image, selected by label, and add it as a new channel \"<label>_inv\", so that objects darker than the background become bright.\n- The channel is inverted around its background c as max(0, c - x). c is the median of the channel over the FOVs, leaving out the padding between FOVs.\n- Only the FOVs of the \"FOV_ROI_table\" are inverted; the padding between FOVs stays 0.\n\n### Outputs\n- The input image, rewritten in place with the extra \"<label>_inv\" channel; labels, tables and FCS metadata are kept\n",
+      "docs_info": "### Purpose\n- Invert one channel of the mosaic image, selected by label, and add it as a new channel \"<label>_inv\".\n- The channel is inverted around its background c as max(0, c - x). c is the median of the channel over the FOVs, leaving out the padding between FOVs.\n- Only the FOVs of the \"FOV_ROI_table\" are inverted; the padding between FOVs stays 0.\n\n### Outputs\n- The input image, rewritten in place with the extra \"<label>_inv\" channel; labels, tables and FCS metadata are kept\n",
       "type": "parallel",
       "executable_parallel": "invert_channel_task.py",
       "args_schema_parallel": {
@@ -228,7 +228,7 @@
       "tags": [
         "FACS"
       ],
-      "docs_info": "### Purpose\n- Convert data from BD S8 and A8 Flow Cytometers (TIFF files) to OME-Zarr format.\n- Supports TIFFs extracted with the standalone BD image extractor or the FlowJo plugin.\n- Optionally store the event data of the matching FCS file as a feature table, and its\n  TEXT keywords as a JSON file. For `.cvw` input, the FCS file with the same name in the\n  same folder is used if none is given.\n- In strict mode, the conversion fails if no FCS file is given or found.\n\n### Outputs\n- A single mosaic OME-Zarr file containing all converted images. Optionally in plate format\n- Images are stored as float32, or optionally as uint16 (values clipped to [0, 8] and\n  scaled to the full uint16 range)\n- If an FCS file is provided, an \"fcs_events\" feature table with the raw values of all\n  events, indexed by \"event_index\" (matching the FOV ROI names), and a \"fcs_metadata.json\"\n  file next to the image \"zarr.json\" with all FCS TEXT keywords under \"fcs_text\".\n\n### Limitations\n- POC implementation, only tested on one S8 and one A8 dataset\n- FCS values are stored as float32, integer parameters need to be reinterpreted\n",
+      "docs_info": "### Purpose\n- Convert data from BD S8 and A8 Flow Cytometers to OME-Zarr format.\n- Supports TIFFs or CVW files.\n\n### Outputs\n- A single mosaic OME-Zarr file containing all converted images.\n- By default, images are converted to uint16 (values clipped to [0, 8] and scaled to the full uint16 range)\n- If an FCS file is provided, the raw values of all events are saved in an \"fcs_events\" feature table, and the keyword metadata values are saved in an \"fcs_metadata.json\".\n",
       "type": "converter_non_parallel",
       "executable_non_parallel": "converters/fcf_bd_converter.py",
       "meta_non_parallel": {
