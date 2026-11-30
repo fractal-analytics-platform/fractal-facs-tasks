@@ -316,7 +316,7 @@ def _write_mosaic(
     layout = source.layout
     tile = layout.tile
     block_rows, block_cols = block_size[0] // tile.y, block_size[1] // tile.x
-    rois: list[Roi] = []
+    rois: dict[int, Roi] = {}
     for row0, col0 in itertools.product(
         range(0, layout.n_rows, block_rows), range(0, layout.n_cols, block_cols)
     ):
@@ -336,7 +336,7 @@ def _write_mosaic(
             roi_slices = layout.get_roi_slices(
                 row=row, col=col, img_shape=img.shape[-2:]
             )
-            rois.append(Roi(name=str(i), slices=roi_slices, space="world"))
+            rois[i] = Roi(name=str(i), slices=roi_slices, space="world")
 
         ys = slice(row0 * tile.y, row0 * tile.y + block.shape[1])
         xs = slice(col0 * tile.x, col0 * tile.x + block.shape[2])
@@ -347,7 +347,7 @@ def _write_mosaic(
         else:
             zarr_array[:, ys, xs] = block
 
-    return sorted(rois, key=lambda roi: int(roi.name))
+    return [rois[i] for i in sorted(rois)]
 
 
 def read_fcs_events(fcs_path: Path) -> FeatureTable:
