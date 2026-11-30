@@ -11,6 +11,7 @@ import pytest
 from ngio import open_ome_zarr_container
 
 from fcf_ome_zarr.converters.fcf_bd_converter import fcf_bd_converter
+from fcf_ome_zarr.converters.utils import AdvancedBDConverterParameters
 from fcf_ome_zarr.readers.cvw import CvwFile
 from fcf_ome_zarr.utils import sanitize_string
 from tests.local_data import (
@@ -29,7 +30,9 @@ pytestmark = pytest.mark.local_data
 def test_cvw_input_matches_tiffs(tmp_path: Path, dataset: CvwDataset):
     dataset.skip_if_missing()
     result = fcf_bd_converter(
-        input_path=str(dataset.cvw_path), zarr_dir=str(tmp_path), fake_a_plate=False
+        input_path=str(dataset.cvw_path),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(convert_to_uint16=False),
     )
     assert result is not None
     zarr_url = result["image_list_updates"][0]["zarr_url"]
@@ -43,6 +46,8 @@ def test_cvw_input_matches_tiffs(tmp_path: Path, dataset: CvwDataset):
     assert [roi.name for roi in rois] == [str(i) for i in range(n_events)]
     assert image.pixel_size.y == pytest.approx(60 / 104 / 1.2)
     assert image.pixel_size.x == pytest.approx(60 / 104)
+    # The FCS file next to the .cvw file is found automatically
+    assert "fcs_events" in ome_zarr.list_tables()
 
     for event, tiff_path in compared_events(dataset.tiff_dir):
         expected = read_tiff(tiff_path)
@@ -61,8 +66,9 @@ def test_convert_first_n_events_skips_remaining_events(
     result = fcf_bd_converter(
         input_path=str(dataset.cvw_path),
         zarr_dir=str(tmp_path),
-        fake_a_plate=False,
-        convert_first_n_events=3,
+        advanced_parameters=AdvancedBDConverterParameters(
+            fake_a_plate=False, convert_first_n_events=3
+        ),
     )
     assert result is not None
     zarr_url = result["image_list_updates"][0]["zarr_url"]

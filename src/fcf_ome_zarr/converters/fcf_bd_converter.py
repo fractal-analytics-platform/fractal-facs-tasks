@@ -16,7 +16,7 @@ import tifffile
 from ngio import Roi
 from ngio.tables import FeatureTable, RoiTable
 from ngio.tables.v1._feature_table import FeatureTableMeta
-from pydantic import PositiveInt, validate_call
+from pydantic import Field, validate_call
 from zarr import Array
 from zarr.storage import LocalStore
 
@@ -31,6 +31,7 @@ from fcf_ome_zarr.constants import (
     UINT16_MAX_INTENSITY,
 )
 from fcf_ome_zarr.converters.mosaic import MosaicLayout, PixelSize, TileSize
+from fcf_ome_zarr.converters.utils import AdvancedBDConverterParameters, Shards
 from fcf_ome_zarr.readers.cvw import IMAGE_WIDTH, CvwFile
 from fcf_ome_zarr.utils import sanitize_string
 
@@ -44,26 +45,19 @@ def fcf_bd_converter(
     input_path: str,
     fcs_file_path: Optional[str] = None,
     zarr_name: Optional[str] = None,
-    fake_a_plate: bool = True,
-    add_z_singleton: bool = False,
-    use_sharding: bool = False,
-    convert_to_uint16: bool = False,
-    target_chunk_size: int = 512,
-    target_shard_size: int = 2048,
-    convert_first_n_events: Optional[PositiveInt] = None,
     overwrite: bool = True,
+    advanced_parameters: AdvancedBDConverterParameters = Field(  # noqa: B008
+        default_factory=AdvancedBDConverterParameters
+    ),
 ) -> dict | None:
     """Convert BD S8 or A8 images into a single mosaic OME-Zarr image.
 
-    The images are read either from a folder of TIFF files, extracted with the
-    standalone BD image extractor or with the FlowJo plugin, or reconstructed
+    The images are read either from a folder of TIFF files, or reconstructed
     directly from the raw waveforms of a `.cvw` file.
 
     Each image is placed in its own tile of the mosaic and recorded as a ROI in
-    the "FOV_ROI_table". Channel labels are read from the TIFF PageName tags or
-    from the `.cvw` metadata, with special characters (e.g. whitespace, "/",
-    parentheses) replaced by underscores. If an FCS file is given, its raw
-    event data is saved as the "fcs_events" feature table.
+    the "FOV_ROI_table". If an FCS file is given, its raw event data is saved as
+    the "fcs_events" feature table.
 
     Args:
         zarr_dir: path of the directory where the new OME-Zarrs will be
@@ -73,54 +67,27 @@ def fcf_bd_converter(
             folder containing the exported TIFF files, or a `.cvw` waveform
             file.
         fcs_file_path: Path to the FCS file of the same recording. If provided,
-            all its events are saved as the "fcs_events" feature table, with
-            the raw values of all parameters and an "event_index" column
-            matching the names of the ROIs in "FOV_ROI_table". Values are
-            stored as float32, so integer parameters show up as meaningless
-            floats until reinterpreted (e.g. with `.view(np.uint32)`).
-            All its TEXT keywords are saved under "fcs_text" in a
-            "fcs_metadata.json" file next to the image "zarr.json". Keywords are
-            lowercased and without the leading "$" (as read by flowio);
-            values are the unchanged strings.
+            all its events are saved as the "fcs_events" feature table,
+            while its metadata is saved under in a "fcs_metadata.json" file
+            next to the image "zarr.json". If None, the task will look for it
+            in the same folder as input_path.
         zarr_name: Name of the output OME-Zarr, without the ".ome.zarr"
-            extension. Used for the plate if `fake_a_plate` is True, otherwise
-            for the image. If None, the name of the TIFF folder or of the
-            `.cvw` file (without extension) is used, with special characters
-            (e.g. whitespace, "#", parentheses) replaced by underscores.
-        fake_a_plate: Whether to create a fake plate structure with a single
-            well "A01" containing the mosaic image. This is useful to use some
-            tools that need plates (e.g. Fractal feature explorer).
+            extension. If None, the name of the TIFF folder or of the
+            `.cvw` file is used, with special characters replaced by underscores.
+        overwrite (bool): Whether to overwrite an existing OME-Zarr image.
             Defaults to True.
-        add_z_singleton: Whether to add a singleton Z dimension to the OME-Zarr.
-            This is useful to use some of the tools (like the Fractal feature
-            explorer) that require Z singleton dimensions.
-            Defaults to False.
-        use_sharding: Whether to store the image in shards. If True, each chunk
-            holds a single mosaic tile and shards are about
-            `target_shard_size` pixels per side. If False, there is no sharding
-            and chunks are about `target_chunk_size` pixels per side. Chunks
-            and shards always hold all channels and a whole number of tiles.
-            Defaults to False.
-        convert_to_uint16: Whether to store the image as uint16 instead of
-            float32. Values are clipped to [0, 8] and scaled linearly to the
-            full uint16 range [0, 65535]. Defaults to False.
-        target_chunk_size: Target size in pixels of the chunks along y and x,
-            used only without sharding. Rounded to the closest whole number of
-            tiles (at least one). This parameter is ignored if `use_sharding` is True.
-            Defaults to 512.
-        target_shard_size: Target size in pixels of the shards along y and x,
-            used only with sharding. Rounded to the closest whole number of
-            tiles (at least one). This parameter is ignored if `use_sharding` is False.
-            Defaults to 2048.
-        convert_first_n_events: If provided, only the first N events are
-            converted: the first N TIFF files of the folder, or the first N
-            events of the `.cvw` file. This is useful for testing with fewer
-            events. If None, all events are converted.
-        overwrite (bool): Whether to overwrite an existing OME-Zarr image (and
-            fake plate, if `fake_a_plate` is True). Defaults to True.
+        advanced_parameters: Advanced processing and storage parameters.
     """
+    fake_a_plate = advanced_parameters.fake_a_plate
+    add_z_singleton = advanced_parameters.add_z_singleton
+    convert_to_uint16 = advanced_parameters.convert_to_uint16
+    storage = advanced_parameters.storage
+
     logging.info(f"Processing {input_path=}")
-    source = _open_source(Path(input_path), convert_first_n_events)
+    fcs_path = _find_fcs_file(
+        Path(input_path), fcs_file_path, advanced_parameters.strict_mode
+    )
+    source = _open_source(Path(input_path), advanced_parameters.convert_first_n_events)
     layout = source.layout
 
     if zarr_name is None:
@@ -150,11 +117,11 @@ def fcf_bd_converter(
     logging.info(f"Total image size: {layout.size.y} y x {layout.size.x} x")
 
     # Chunks and shards hold all channels and a whole number of tiles
-    if use_sharding:
+    if isinstance(storage, Shards):
         chunks_yx: tuple[int, int] = layout.tile
-        shards_yx = layout.closest_tile_multiple(target_shard_size)
+        shards_yx = layout.closest_tile_multiple(storage.target_shard_size)
     else:
-        chunks_yx = layout.closest_tile_multiple(target_chunk_size)
+        chunks_yx = layout.closest_tile_multiple(storage.target_chunk_size)
         shards_yx = None
     z_dims = (1,) if add_z_singleton else ()
     chunks = (layout.n_channels, *z_dims, *chunks_yx)
@@ -201,14 +168,14 @@ def fcf_bd_converter(
         IMAGE_ROI_TABLE, image_roi_table, overwrite=overwrite, backend=TABLE_BACKEND
     )
 
-    if fcs_file_path is not None:
+    if fcs_path is not None:
         ome_zarr_container.add_table(
             FCS_EVENTS_TABLE,
-            read_fcs_events(Path(fcs_file_path)),
+            read_fcs_events(fcs_path),
             overwrite=overwrite,
             backend=TABLE_BACKEND,
         )
-        write_fcs_metadata(Path(fcs_file_path), zarr_url / FCS_METADATA_FILE)
+        write_fcs_metadata(fcs_path, zarr_url / FCS_METADATA_FILE)
 
     ngio_image.consolidate(mode="auto")
     # Set contrast limits for viewers
@@ -217,6 +184,33 @@ def fcf_bd_converter(
     return {
         "image_list_updates": [{"zarr_url": str(zarr_url), "attributes": attributes}]
     }
+
+
+def _find_fcs_file(
+    input_path: Path, fcs_file_path: Optional[str], strict_mode: bool
+) -> Optional[Path]:
+    """Return the FCS file of the recording, or None if there is none.
+
+    If no path is given, a `.cvw` input uses the FCS file with the same name next
+    to it. Without an FCS file, raises in strict mode and warns otherwise.
+    """
+    if fcs_file_path is not None:
+        fcs_path = Path(fcs_file_path)
+        if not fcs_path.is_file():
+            raise FileNotFoundError(f"FCS file {fcs_path} not found")
+        return fcs_path
+
+    if input_path.suffix == ".cvw":
+        fcs_path = input_path.with_suffix(".fcs")
+        if fcs_path.is_file():
+            logging.info(f"Using FCS file {fcs_path} found next to the .cvw file")
+            return fcs_path
+
+    message = f"No FCS file given or found for {input_path}"
+    if strict_mode:
+        raise FileNotFoundError(message)
+    logging.warning(f"{message}, the FCS events are not saved")
+    return None
 
 
 def float_to_uint16(img: np.ndarray) -> np.ndarray:
@@ -322,7 +316,7 @@ def _write_mosaic(
     layout = source.layout
     tile = layout.tile
     block_rows, block_cols = block_size[0] // tile.y, block_size[1] // tile.x
-    rois: list[Roi] = []
+    rois: dict[int, Roi] = {}
     for row0, col0 in itertools.product(
         range(0, layout.n_rows, block_rows), range(0, layout.n_cols, block_cols)
     ):
@@ -342,7 +336,7 @@ def _write_mosaic(
             roi_slices = layout.get_roi_slices(
                 row=row, col=col, img_shape=img.shape[-2:]
             )
-            rois.append(Roi(name=str(i), slices=roi_slices, space="world"))
+            rois[i] = Roi(name=str(i), slices=roi_slices, space="world")
 
         ys = slice(row0 * tile.y, row0 * tile.y + block.shape[1])
         xs = slice(col0 * tile.x, col0 * tile.x + block.shape[2])
@@ -353,7 +347,7 @@ def _write_mosaic(
         else:
             zarr_array[:, ys, xs] = block
 
-    return sorted(rois, key=lambda roi: int(roi.name))
+    return [rois[i] for i in sorted(rois)]
 
 
 def read_fcs_events(fcs_path: Path) -> FeatureTable:
