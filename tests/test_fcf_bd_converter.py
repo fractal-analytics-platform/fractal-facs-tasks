@@ -13,8 +13,8 @@ from fcf_ome_zarr.constants import FCS_METADATA_FILE
 from fcf_ome_zarr.converters.fcf_bd_converter import _find_fcs_file, fcf_bd_converter
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
-    Chunks,
-    Shards,
+    MosaicParameters,
+    OutputParameters,
 )
 from fcf_ome_zarr.utils import sanitize_string
 from tests.conftest import ExampleBDDataset
@@ -30,7 +30,7 @@ def run_converter(
 ) -> Path:
     """Run the converter without a plate and return the mosaic zarr url.
 
-    Other keyword arguments are advanced parameters.
+    Other keyword arguments are advanced parameters (e.g. `mosaic`, `output`).
     """
     result = fcf_bd_converter(
         input_path=str(tiff_dir),
@@ -50,7 +50,9 @@ def test_converter_writes_mosaic_image(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset, add_z_singleton: bool
 ):
     zarr_url = run_converter(
-        tmp_path, example_bd_dataset.tiff_dir, add_z_singleton=add_z_singleton
+        tmp_path,
+        example_bd_dataset.tiff_dir,
+        output=OutputParameters(add_z_singleton=add_z_singleton),
     )
     image = open_ome_zarr_container(zarr_url).get_image()
 
@@ -86,30 +88,30 @@ def test_without_sharding_chunks_are_closest_whole_tiles(
     zarr_url = run_converter(
         tmp_path,
         large_tiff_dir,
-        storage=Chunks(target_chunk_size=1000),
+        mosaic=MosaicParameters(layout="aligned", chunk_side=1000),
     )
     array = open_ome_zarr_container(zarr_url).get_image().zarr_array
 
     # 1000 px is 5 x 3.3 tiles of 200 x 300 px, rounded to 5 x 3 tiles.
-    # All channels are in the same chunk.
-    assert array.chunks == (2, 1000, 900)
+    # Each chunk holds a single channel.
+    assert array.chunks == (1, 1000, 900)
     assert array.shards is None
 
 
-def test_with_sharding_chunks_are_one_tile(tmp_path: Path, large_tiff_dir: Path):
+def test_with_sharding_shards_are_n_by_n_chunks(tmp_path: Path, large_tiff_dir: Path):
     zarr_url = run_converter(
         tmp_path,
         large_tiff_dir,
-        storage=Shards(target_shard_size=1200),
-        add_z_singleton=True,
+        mosaic=MosaicParameters(
+            layout="aligned", chunk_side=1000, chunks_per_shard_side=2
+        ),
+        output=OutputParameters(add_z_singleton=True),
     )
     array = open_ome_zarr_container(zarr_url).get_image().zarr_array
 
-    # Chunks are a single tile.
-    # 1200 px is exactly 6 x 4 tiles of 200 x 300 px.
-    # All channels are in the same chunk and shard.
-    assert array.chunks == (2, 1, 200, 300)
-    assert array.shards == (2, 1, 1200, 1200)
+    # 2 x 2 chunks of 1000 x 900 px, each shard holds a single channel
+    assert array.chunks == (1, 1, 1000, 900)
+    assert array.shards == (1, 1, 2000, 1800)
 
 
 @pytest.mark.parametrize("add_z_singleton", [True, False])
@@ -119,8 +121,7 @@ def test_fov_rois_match_source_tiff_pages(
     zarr_url = run_converter(
         tmp_path,
         example_bd_dataset.tiff_dir,
-        add_z_singleton=add_z_singleton,
-        convert_to_uint16=False,
+        output=OutputParameters(add_z_singleton=add_z_singleton, dtype="float32"),
     )
     ome_zarr = open_ome_zarr_container(zarr_url)
     image = ome_zarr.get_image()
@@ -150,11 +151,11 @@ def test_fov_rois_match_source_tiff_pages(
     assert np.count_nonzero(image.get_as_numpy()) == n_nonzero
 
 
-def test_convert_to_uint16_scales_0_to_8_to_full_range(
+def test_uint16_output_scales_0_to_8_to_full_range(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset
 ):
     zarr_url = run_converter(
-        tmp_path, example_bd_dataset.tiff_dir, convert_to_uint16=True
+        tmp_path, example_bd_dataset.tiff_dir, output=OutputParameters(dtype="uint16")
     )
     ome_zarr = open_ome_zarr_container(zarr_url)
     image = ome_zarr.get_image()
@@ -176,7 +177,9 @@ def test_converter_writes_image_inside_fake_plate(
     result = fcf_bd_converter(
         input_path=str(tiff_dir),
         zarr_dir=str(tmp_path),
-        advanced_parameters=AdvancedBDConverterParameters(fake_a_plate=True),
+        advanced_parameters=AdvancedBDConverterParameters(
+            output=OutputParameters(fake_a_plate=True)
+        ),
     )
     assert result is not None
     # The plate is named after the TIFF folder by default

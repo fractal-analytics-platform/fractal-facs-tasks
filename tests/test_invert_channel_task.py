@@ -10,13 +10,13 @@ from fcf_ome_zarr.constants import (
     FOV_ROI_TABLE,
     UINT16_MAX_INTENSITY,
 )
-from fcf_ome_zarr.converters.utils import Shards
+from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
 from fcf_ome_zarr.invert_channel_task import invert, invert_channel_task
 
 CHANNEL = "LightLoss_Imaging"
 
 
-@pytest.fixture(params=[False, True], ids=["float32", "uint16"])
+@pytest.fixture(params=["float32", "uint16"])
 def zarr_url(
     request: pytest.FixtureRequest,
     convert_bd_s8: Callable[..., str],
@@ -24,7 +24,8 @@ def zarr_url(
 ) -> str:
     """OME-Zarr produced by the BD converter from the example data."""
     return convert_bd_s8(
-        fcs_file_path=str(bd_s8_fcs_path), convert_to_uint16=request.param
+        fcs_file_path=str(bd_s8_fcs_path),
+        output=OutputParameters(dtype=request.param),
     )
 
 
@@ -59,8 +60,12 @@ def test_invert():
 
 
 def test_float32_and_uint16_match(convert_bd_s8: Callable[..., str]):
-    float_url = convert_bd_s8(zarr_name="float32", convert_to_uint16=False)
-    uint_url = convert_bd_s8(zarr_name="uint16", convert_to_uint16=True)
+    float_url = convert_bd_s8(
+        zarr_name="float32", output=OutputParameters(dtype="float32")
+    )
+    uint_url = convert_bd_s8(
+        zarr_name="uint16", output=OutputParameters(dtype="uint16")
+    )
     invert_channel_task(zarr_url=float_url, channel_label=CHANNEL)
     invert_channel_task(zarr_url=uint_url, channel_label=CHANNEL)
 
@@ -123,14 +128,16 @@ def test_existing_inverted_label_raises(zarr_url: str):
 
 
 def test_sharded_image(convert_bd_s8: Callable[..., str]):
-    zarr_url = convert_bd_s8(storage=Shards(target_shard_size=150))
+    zarr_url = convert_bd_s8(
+        mosaic=MosaicParameters(layout="aligned", chunk_side=1, chunks_per_shard_side=2)
+    )
     invert_channel_task(zarr_url=zarr_url, channel_label=CHANNEL)
 
     image = open_ome_zarr_container(zarr_url).get_image()
     shards = image.zarr_array.shards
     assert shards is not None
-    # Chunks and shards hold all channels, including the new one
-    assert image.chunks[0] == shards[0] == len(image.channel_labels)
+    # Chunks and shards keep a single channel, as in the input
+    assert image.chunks[0] == shards[0] == 1
 
 
 def test_unsupported_dtype_raises(convert_bd_s8: Callable[..., str], tmp_path: Path):

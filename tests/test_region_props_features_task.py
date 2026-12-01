@@ -6,7 +6,7 @@ import pytest
 from ngio import open_ome_zarr_container
 from skimage import measure
 
-from fcf_ome_zarr.converters.utils import Chunks
+from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
 from fcf_ome_zarr.region_props_features_task import (
     INTENSITY_PROPERTIES,
     region_props_features_task,
@@ -20,10 +20,10 @@ TABLE_NAME = "region_props_features"
 @pytest.fixture(
     params=[
         {},
-        {"add_z_singleton": True},
+        {"output": OutputParameters(add_z_singleton=True)},
         # Smaller than a tile, so rounded up to one FOV per chunk: features are
         # computed over several blocks
-        {"storage": Chunks(target_chunk_size=1)},
+        {"mosaic": MosaicParameters(layout="aligned", chunk_side=1)},
     ],
     ids=["yx", "z_singleton", "one_fov_per_chunk"],
 )

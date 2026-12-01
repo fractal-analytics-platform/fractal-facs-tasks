@@ -4,7 +4,7 @@ import pytest
 from ngio import open_ome_zarr_container
 
 from fcf_ome_zarr.chunk_roi_table_task import chunk_roi_table_task
-from fcf_ome_zarr.converters.utils import Chunks, Shards
+from fcf_ome_zarr.converters.utils import MosaicParameters
 
 
 def _roi_boxes_px(zarr_url: str, table_name: str) -> list[tuple[int, int, int, int]]:
@@ -21,11 +21,11 @@ def _roi_boxes_px(zarr_url: str, table_name: str) -> list[tuple[int, int, int, i
 
 # The S8 mosaic is 146 x 208 px, made of 2 x 2 tiles of 73 x 104 px
 @pytest.mark.parametrize(
-    ("converter_kwargs", "chunks_per_roi_side", "table_name", "expected"),
+    ("mosaic", "chunks_per_roi_side", "table_name", "expected"),
     [
         # Chunks of one tile
         (
-            {"storage": Chunks(target_chunk_size=1)},
+            MosaicParameters(layout="aligned", chunk_side=1),
             1,
             "chunk_ROI_table_1x1",
             [
@@ -35,30 +35,30 @@ def _roi_boxes_px(zarr_url: str, table_name: str) -> list[tuple[int, int, int, i
                 (73, 146, 104, 208),
             ],
         ),
-        # Shards of 2 x 1 tiles are used instead of the one tile chunks
+        # Shards of 2 x 2 one tile chunks are used instead of the chunks
         (
-            {"storage": Shards(target_shard_size=150)},
+            MosaicParameters(layout="aligned", chunk_side=1, chunks_per_shard_side=2),
             1,
             "shard_ROI_table_1x1",
-            [(0, 146, 0, 104), (0, 146, 104, 208)],
+            [(0, 146, 0, 208)],
         ),
-        # 2 x 2 shards, clipped to the image
+        # Chunks of 2 x 1 tiles, 2 x 2 chunks per ROI, clipped to the image
         (
-            {"storage": Shards(target_shard_size=150)},
+            MosaicParameters(layout="aligned", chunk_side=150),
             2,
-            "shard_ROI_table_2x2",
+            "chunk_ROI_table_2x2",
             [(0, 146, 0, 208)],
         ),
     ],
 )
 def test_chunk_roi_table(
     convert_bd_s8: Callable[..., str],
-    converter_kwargs: dict,
+    mosaic: MosaicParameters,
     chunks_per_roi_side: int,
     table_name: str,
     expected: list[tuple[int, int, int, int]],
 ):
-    zarr_url = convert_bd_s8(**converter_kwargs)
+    zarr_url = convert_bd_s8(mosaic=mosaic)
     chunk_roi_table_task(zarr_url=zarr_url, chunks_per_roi_side=chunks_per_roi_side)
     assert _roi_boxes_px(zarr_url, table_name) == expected
 

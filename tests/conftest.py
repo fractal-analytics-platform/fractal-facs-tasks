@@ -80,7 +80,7 @@ def convert_bd_s8(tmp_path: Path) -> Callable[..., str]:
     """Factory converting the S8 example TIFFs without a plate.
 
     Keyword arguments other than `fcs_file_path` and `zarr_name` are advanced
-    parameters. Returns the zarr url.
+    parameters (e.g. `mosaic`, `output`). Returns the zarr url.
     """
 
     def _convert(
@@ -91,9 +91,7 @@ def convert_bd_s8(tmp_path: Path) -> Callable[..., str]:
             zarr_dir=str(tmp_path),
             fcs_file_path=fcs_file_path,
             zarr_name=zarr_name,
-            advanced_parameters=AdvancedBDConverterParameters(
-                fake_a_plate=False, **advanced
-            ),
+            advanced_parameters=AdvancedBDConverterParameters(**advanced),
         )
         assert result is not None
         return result["image_list_updates"][0]["zarr_url"]
