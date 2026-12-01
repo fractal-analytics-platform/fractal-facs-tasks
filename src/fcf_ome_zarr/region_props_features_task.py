@@ -240,10 +240,11 @@ def region_props_features_task(
     # but return 2D images otherwise
     iterator = iterator.by_zyx(strict=False)
 
-    # If you would like to iterate over arbitrary region of interests (ROIs),
-    # you can uncomment the following line and provide the ROIs
-    # table = ome_zarr.get_generic_roi_table(name="my_roi_table")
-    # iterator = iterator.product(table)
+    # Process the image one shard (or chunk, if not sharded) at a time, to keep
+    # memory bounded. Chunks and shards hold whole FOVs and each label lies
+    # within a single FOV, so no object is split between two blocks
+    block = dict(zip(image.axes, image.write_granularity, strict=True))
+    iterator = iterator.by_grid(size_y=block["y"], size_x=block["x"])
     #
     # Core processing loop
     #

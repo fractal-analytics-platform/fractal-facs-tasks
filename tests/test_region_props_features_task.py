@@ -6,6 +6,7 @@ import pytest
 from ngio import open_ome_zarr_container
 from skimage import measure
 
+from fcf_ome_zarr.converters.utils import Chunks
 from fcf_ome_zarr.region_props_features_task import (
     INTENSITY_PROPERTIES,
     region_props_features_task,
@@ -16,10 +17,19 @@ LABEL_NAME = "LightLoss_Imaging_thresholded"
 TABLE_NAME = "region_props_features"
 
 
-@pytest.fixture(params=[False, True], ids=["yx", "z_singleton"])
+@pytest.fixture(
+    params=[
+        {},
+        {"add_z_singleton": True},
+        # Smaller than a tile, so rounded up to one FOV per chunk: features are
+        # computed over several blocks
+        {"storage": Chunks(target_chunk_size=1)},
+    ],
+    ids=["yx", "z_singleton", "one_fov_per_chunk"],
+)
 def zarr_url(request: pytest.FixtureRequest, convert_bd_s8: Callable[..., str]):
     """OME-Zarr from the BD converter, segmented by the threshold segmentation."""
-    zarr_url = convert_bd_s8(add_z_singleton=request.param)
+    zarr_url = convert_bd_s8(**request.param)
     threshold_segmentation_task(zarr_url=zarr_url)
     return zarr_url
 
