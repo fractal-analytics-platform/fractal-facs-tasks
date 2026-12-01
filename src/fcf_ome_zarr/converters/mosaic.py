@@ -2,14 +2,13 @@
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
-from functools import cached_property
 from pathlib import Path
-from typing import NamedTuple, Self
+from typing import NamedTuple
 
 import tifffile
-from ngio import RoiSlice
+from ngio import Roi, RoiSlice
 
+from fcf_ome_zarr.converters.utils import MosaicParameters
 from fcf_ome_zarr.utils import sanitize_string
 
 
@@ -21,8 +20,15 @@ class PixelSize(NamedTuple):
     x: float
 
 
-class TileSize(NamedTuple):
-    """Tile size of the mosaic image, equal to max (y, x) size across all TIFF files"""
+class ImageShape(NamedTuple):
+    """(y, x) shape of one image of the mosaic, in pixels"""
+
+    y: int
+    x: int
+
+
+class _TileSize(NamedTuple):
+    """Tile size of the aligned layout, equal to the max (y, x) shape of all images"""
 
     y: int
     x: int
@@ -35,99 +41,142 @@ class MosaicSize(NamedTuple):
     x: int
 
 
-@dataclass(frozen=True)
 class MosaicLayout:
-    """Class storing the mosaic layout information"""
+    """Position of each image in the mosaic, and the chunk and shard shapes.
 
-    tile: TileSize
-    pixel_size: PixelSize
-    n_tiles: int
-    channel_labels: tuple[str, ...]
+    The placement follows `parameters.layout`. Every chunk holds only whole images.
 
-    @cached_property
+    Attributes:
+        shapes: (y, x) shape of each image, in image order.
+        pixel_size: (y, x) pixel size in micrometers, shared by all images.
+        channel_labels: Channel labels, shared by all images.
+        origins: (y, x) origin of each image in the mosaic in pixels, in image order.
+        size: Total (y, x) size of the mosaic, in pixels.
+        chunk: (y, x) chunk shape, in pixels.
+        shard: (y, x) shard shape in pixels, or None without sharding.
+    """
+
+    def __init__(
+        self,
+        shapes: Sequence[ImageShape],
+        pixel_size: PixelSize,
+        channel_labels: tuple[str, ...],
+        parameters: MosaicParameters,
+    ) -> None:
+        """Place the images as set by `parameters.layout`.
+
+        Args:
+            shapes: (y, x) shape of each image, in image order.
+            pixel_size: (y, x) pixel size in micrometers, shared by all images.
+            channel_labels: Channel labels, shared by all images.
+            parameters: Mosaic parameters of the converter.
+        """
+        if not shapes:
+            raise ValueError("No images to place in the mosaic")
+        self.shapes = tuple(shapes)
+        self.pixel_size = pixel_size
+        self.channel_labels = channel_labels
+
+        match parameters.layout:
+            case "aligned":
+                self.origins, self.size, self.chunk = self._place_aligned(
+                    parameters.chunk_side
+                )
+
+        n = parameters.chunks_per_shard_side
+        self.shard = None if n is None else (n * self.chunk[0], n * self.chunk[1])
+
+    @property
+    def n_images(self) -> int:
+        """Number of images in the mosaic"""
+        return len(self.shapes)
+
+    @property
     def n_channels(self) -> int:
         """Number of channels of the mosaic"""
         return len(self.channel_labels)
 
-    @cached_property
-    def n_cols(self) -> int:
-        """Number of columns, chosen to make the mosaic as square as possible"""
-        return math.ceil(math.sqrt(self.n_tiles * self.tile.y / self.tile.x))
-
-    @cached_property
-    def n_rows(self) -> int:
-        """Number of rows needed to fit all tiles"""
-        return math.ceil(self.n_tiles / self.n_cols)
-
-    @cached_property
-    def size(self) -> MosaicSize:
-        """Total (y, x) size of the mosaic OME-Zarr, in pixels"""
-        return MosaicSize(y=self.n_rows * self.tile.y, x=self.n_cols * self.tile.x)
-
-    @classmethod
-    def from_paths(cls, tif_paths: Sequence[Path]) -> Self:
-        """Initialize MosaicLayout from a sequence of TIFF file paths"""
-        if not tif_paths:
-            raise ValueError("No TIFF files provided to build the mosaic layout")
-
-        # Tile size is the maximum (y, x) size across all TIFF files
-        max_y = 0
-        max_x = 0
-        channel_labels: set[tuple[str, ...]] = set()
-        pixel_size: set[PixelSize] = set()
-        for tif_path in tif_paths:
-            with tifffile.TiffFile(tif_path) as tif:
-                page = tif.pages.first
-                max_y = max(max_y, page.imagelength)
-                max_x = max(max_x, page.imagewidth)
-                channel_labels.add(_get_channel_labels(tif=tif))
-                pixel_size.add(_get_pixel_size(tif=tif))
-
-        # Check that all images have the same number of channels and pixel size
-        if len(channel_labels) != 1:
-            raise ValueError("The provided TIFF images have mismatching channels")
-        if len(pixel_size) != 1:
-            raise ValueError("The provided TIFF images have mismatching pixel size")
-
-        return cls(
-            tile=TileSize(y=max_y, x=max_x),
-            n_tiles=len(tif_paths),
-            channel_labels=channel_labels.pop(),
-            pixel_size=pixel_size.pop(),
+    def get_roi(self, i: int) -> Roi:
+        """ROI named `str(i)` covering the actual extent of image `i`"""
+        y0, x0 = self.origins[i]
+        shape = self.shapes[i]
+        pixel_size = self.pixel_size
+        slices = (
+            RoiSlice(
+                axis_name="x", start=x0 * pixel_size.x, length=shape.x * pixel_size.x
+            ),
+            RoiSlice(
+                axis_name="y", start=y0 * pixel_size.y, length=shape.y * pixel_size.y
+            ),
         )
+        return Roi(name=str(i), slices=slices, space="world")
 
-    def closest_tile_multiple(self, target: int) -> tuple[int, int]:
-        """(y, x) size closest to `target` pixels per axis, in whole tiles.
+    def _place_aligned(
+        self, chunk_side: int
+    ) -> tuple[tuple[tuple[int, int], ...], MosaicSize, tuple[int, int]]:
+        """One image per tile of a regular grid, with tiles of the largest image shape.
 
-        Each axis is rounded to the nearest number of tiles, and is at least one tile.
+        Images fill the grid row by row, from the top left corner of each tile. The
+        number of columns makes the mosaic as square as possible. Chunks are the whole
+        number of tiles closest to `chunk_side` pixels along each axis (at least one).
+
+        Returns:
+            The origins of the images, the mosaic size and the chunk shape.
         """
-        return (
-            max(1, round(target / self.tile.y)) * self.tile.y,
-            max(1, round(target / self.tile.x)) * self.tile.x,
+        tile = _TileSize(
+            y=max(s.y for s in self.shapes), x=max(s.x for s in self.shapes)
         )
-
-    def _get_tile_origin(self, row: int, col: int) -> tuple[int, int]:
-        """Get (y, x) origin of a tile at given row and col indexer"""
-        return row * self.tile.y, col * self.tile.x
-
-    def get_roi_slices(
-        self, row: int, col: int, img_shape: tuple[int, int]
-    ) -> tuple[RoiSlice, ...]:
-        """Get ROI Slice for an image of shape img_shape at given row and col indexer"""
-        y0, x0 = self._get_tile_origin(row=row, col=col)
-        roi_slices = (
-            RoiSlice(
-                axis_name="x",
-                start=x0 * self.pixel_size.x,
-                length=img_shape[1] * self.pixel_size.x,
-            ),
-            RoiSlice(
-                axis_name="y",
-                start=y0 * self.pixel_size.y,
-                length=img_shape[0] * self.pixel_size.y,
-            ),
+        n_cols = math.ceil(math.sqrt(self.n_images * tile.y / tile.x))
+        n_rows = math.ceil(self.n_images / n_cols)
+        origins = tuple(
+            ((i // n_cols) * tile.y, (i % n_cols) * tile.x)
+            for i in range(self.n_images)
         )
-        return roi_slices
+        size = MosaicSize(y=n_rows * tile.y, x=n_cols * tile.x)
+        chunk = (
+            max(1, round(chunk_side / tile.y)) * tile.y,
+            max(1, round(chunk_side / tile.x)) * tile.x,
+        )
+        return origins, size, chunk
+
+
+class TiffMetadata(NamedTuple):
+    """Image shapes and metadata of a sequence of TIFF files"""
+
+    shapes: tuple[ImageShape, ...]
+    channel_labels: tuple[str, ...]
+    pixel_size: PixelSize
+
+
+def read_tiff_metadata(tif_paths: Sequence[Path]) -> TiffMetadata:
+    """Read the (y, x) shape of each TIFF file and their common metadata.
+
+    Raises a ValueError if the files have mismatching channels or pixel size.
+    """
+    if not tif_paths:
+        raise ValueError("No TIFF files provided to build the mosaic layout")
+
+    shapes: list[ImageShape] = []
+    channel_labels: set[tuple[str, ...]] = set()
+    pixel_size: set[PixelSize] = set()
+    for tif_path in tif_paths:
+        with tifffile.TiffFile(tif_path) as tif:
+            page = tif.pages.first
+            shapes.append(ImageShape(y=page.imagelength, x=page.imagewidth))
+            channel_labels.add(_get_channel_labels(tif=tif))
+            pixel_size.add(_get_pixel_size(tif=tif))
+
+    # Check that all images have the same number of channels and pixel size
+    if len(channel_labels) != 1:
+        raise ValueError("The provided TIFF images have mismatching channels")
+    if len(pixel_size) != 1:
+        raise ValueError("The provided TIFF images have mismatching pixel size")
+
+    return TiffMetadata(
+        shapes=tuple(shapes),
+        channel_labels=channel_labels.pop(),
+        pixel_size=pixel_size.pop(),
+    )
 
 
 def _get_pixel_size(tif: tifffile.TiffFile) -> PixelSize:

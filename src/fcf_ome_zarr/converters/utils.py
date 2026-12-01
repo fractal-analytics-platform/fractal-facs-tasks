@@ -1,52 +1,39 @@
 """Input parameter models of the BD converter."""
 
-from typing import Annotated, Literal, Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, PositiveInt
 
 
-class Chunks(BaseModel):
-    """Store the image in chunks, without sharding."""
+class MosaicParameters(BaseModel):
+    """How the images are arranged in the mosaic and how it is stored."""
 
-    mode: Literal["Chunks"] = "Chunks"
-    """Store the image in chunks, without sharding."""
-    target_chunk_size: int = 512
+    layout: Literal["aligned"] = "aligned"
+    """
+    How the images are placed in the mosaic. "aligned": one image per tile of a
+    regular grid, with tiles the size of the largest image.
+    """
+    chunk_side: PositiveInt = 1024
     """
     Target size in pixels of the chunks along y and x. Rounded to the closest whole
-    number of tiles (at least one).
+    number of tiles (at least one). Each chunk holds a single channel.
+    """
+    chunks_per_shard_side: Optional[PositiveInt] = None
+    """
+    If provided, the chunks are grouped in shards of n x n chunks, with n this value,
+    to reduce the number of files. If None, the image is not sharded.
     """
 
 
-class Shards(BaseModel):
-    """Store the image in shards, with one mosaic tile per chunk."""
+class OutputParameters(BaseModel):
+    """Format of the output OME-Zarr."""
 
-    mode: Literal["Shards"] = "Shards"
-    """Store the image in shards, with one mosaic tile per chunk."""
-    target_shard_size: int = 2048
+    dtype: Literal["uint16", "float32"] = "uint16"
     """
-    Target size in pixels of the shards along y and x. Rounded to the closest whole
-    number of tiles (at least one).
-    """
-
-
-AnyStorage = Annotated[Chunks | Shards, Field(discriminator="mode")]
-
-
-class AdvancedBDConverterParameters(BaseModel):
-    """Advanced parameters of the BD converter."""
-
-    convert_to_uint16: bool = True
-    """
-    Whether to store the image as uint16 instead of float32 (original data type).
-    Values are clipped to [0, 8] and scaled linearly to the full uint16 range.
-    We recommend to keep this option selected, since many processing tasks and
-    display software may not correctly support the original data type and range.
-    """
-    fake_a_plate: bool = False
-    """
-    Whether to create a fake plate structure with a single well "A01" containing the
-    mosaic image. This is useful to use some tools that need plates (e.g. Fractal
-    feature explorer).
+    Data type of the image. "uint16": values are clipped to [0, 8] and scaled
+    linearly to the full uint16 range. "float32": original values. We recommend
+    uint16, since many processing tasks and display software may not correctly
+    support the original data type and range.
     """
     add_z_singleton: bool = False
     """
@@ -54,12 +41,21 @@ class AdvancedBDConverterParameters(BaseModel):
     of the tools (like the Fractal feature explorer) that require Z singleton
     dimensions.
     """
-    storage: AnyStorage = Field(default_factory=Chunks)
+    fake_a_plate: bool = False
     """
-    How to store the image: in chunks without sharding, or in shards with one mosaic
-    tile per chunk. Chunks and shards always hold all channels and a whole number of
-    tiles.
+    Whether to create a fake plate structure with a single well "A01" containing the
+    mosaic image. This is useful to use some tools that need plates (e.g. Fractal
+    feature explorer).
     """
+
+
+class AdvancedBDConverterParameters(BaseModel):
+    """Advanced parameters of the BD converter."""
+
+    mosaic: MosaicParameters = Field(default_factory=MosaicParameters)
+    """How the images are arranged in the mosaic and how it is stored."""
+    output: OutputParameters = Field(default_factory=OutputParameters)
+    """Format of the output OME-Zarr."""
     strict_mode: bool = False
     """
     Whether to raise an error if an expected input is missing, such as the FCS file.

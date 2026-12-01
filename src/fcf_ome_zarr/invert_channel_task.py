@@ -82,25 +82,13 @@ def invert_channel_task(
             "and run the task again."
         )
 
-    # Chunks and shards hold all channels, as written by the converter
-    n_channels = len(channel_labels) + 1
-    chunks = tuple(
-        n_channels if ax == "c" else n
-        for ax, n in zip(image.axes, image.chunks, strict=True)
-    )
-    shards = None
-    if image.zarr_array.shards is not None:
-        shards = tuple(
-            n_channels if ax == "c" else n
-            for ax, n in zip(image.axes, image.zarr_array.shards, strict=True)
-        )
-
+    # Same chunks and shards as the input, which hold a single channel
     derived = ome_zarr.derive_image(
         store=derived_url,
-        channels_policy=n_channels,
+        channels_policy=len(channel_labels) + 1,
         channels_meta=[*image.channels_meta.channels, inv_label],
-        chunks=chunks,
-        shards=shards,
+        chunks=image.chunks,
+        shards=image.zarr_array.shards,
         copy_labels=True,
         copy_tables=True,
     )

@@ -240,46 +240,23 @@
           "AdvancedBDConverterParameters": {
             "description": "Advanced parameters of the BD converter.",
             "properties": {
-              "convert_to_uint16": {
-                "default": true,
-                "description": "Whether to store the image as uint16 instead of float32 (original data type).\nValues are clipped to [0, 8] and scaled linearly to the full uint16 range.\nWe recommend to keep this option selected, since many processing tasks and\ndisplay software may not correctly support the original data type and range.",
-                "title": "Convert To Uint16",
-                "type": "boolean"
-              },
-              "fake_a_plate": {
-                "default": false,
-                "description": "Whether to create a fake plate structure with a single well \"A01\" containing the\nmosaic image. This is useful to use some tools that need plates (e.g. Fractal\nfeature explorer).",
-                "title": "Fake A Plate",
-                "type": "boolean"
-              },
-              "add_z_singleton": {
-                "default": false,
-                "description": "Whether to add a singleton Z dimension to the OME-Zarr. This is useful to use some\nof the tools (like the Fractal feature explorer) that require Z singleton\ndimensions.",
-                "title": "Add Z Singleton",
-                "type": "boolean"
-              },
-              "storage": {
+              "mosaic": {
+                "$ref": "#/$defs/MosaicParameters",
                 "default": {
-                  "mode": "Chunks",
-                  "target_chunk_size": 512
+                  "layout": "aligned",
+                  "chunk_side": 1024,
+                  "chunks_per_shard_side": null
                 },
-                "description": "How to store the image: in chunks without sharding, or in shards with one mosaic\ntile per chunk. Chunks and shards always hold all channels and a whole number of\ntiles.",
-                "discriminator": {
-                  "mapping": {
-                    "Chunks": "#/$defs/Chunks",
-                    "Shards": "#/$defs/Shards"
-                  },
-                  "propertyName": "mode"
+                "title": "Mosaic"
+              },
+              "output": {
+                "$ref": "#/$defs/OutputParameters",
+                "default": {
+                  "dtype": "uint16",
+                  "add_z_singleton": false,
+                  "fake_a_plate": false
                 },
-                "oneOf": [
-                  {
-                    "$ref": "#/$defs/Chunks"
-                  },
-                  {
-                    "$ref": "#/$defs/Shards"
-                  }
-                ],
-                "title": "Storage"
+                "title": "Output"
               },
               "strict_mode": {
                 "default": false,
@@ -305,44 +282,68 @@
             "title": "AdvancedBDConverterParameters",
             "type": "object"
           },
-          "Chunks": {
-            "description": "Store the image in chunks, without sharding.",
+          "MosaicParameters": {
+            "description": "How the images are arranged in the mosaic and how it is stored.",
             "properties": {
-              "mode": {
-                "const": "Chunks",
-                "default": "Chunks",
-                "description": "Store the image in chunks, without sharding.",
-                "title": "Mode",
+              "layout": {
+                "const": "aligned",
+                "default": "aligned",
+                "description": "How the images are placed in the mosaic. \"aligned\": one image per tile of a\nregular grid, with tiles the size of the largest image.",
+                "title": "Layout",
                 "type": "string"
               },
-              "target_chunk_size": {
-                "default": 512,
-                "description": "Target size in pixels of the chunks along y and x. Rounded to the closest whole\nnumber of tiles (at least one).",
-                "title": "Target Chunk Size",
+              "chunk_side": {
+                "default": 1024,
+                "description": "Target size in pixels of the chunks along y and x. Rounded to the closest whole\nnumber of tiles (at least one). Each chunk holds a single channel.",
+                "exclusiveMinimum": 0,
+                "title": "Chunk Side",
                 "type": "integer"
+              },
+              "chunks_per_shard_side": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "If provided, the chunks are grouped in shards of n x n chunks, with n this value,\nto reduce the number of files. If None, the image is not sharded.",
+                "title": "Chunks Per Shard Side"
               }
             },
-            "title": "Chunks",
+            "title": "MosaicParameters",
             "type": "object"
           },
-          "Shards": {
-            "description": "Store the image in shards, with one mosaic tile per chunk.",
+          "OutputParameters": {
+            "description": "Format of the output OME-Zarr.",
             "properties": {
-              "mode": {
-                "const": "Shards",
-                "default": "Shards",
-                "description": "Store the image in shards, with one mosaic tile per chunk.",
-                "title": "Mode",
+              "dtype": {
+                "default": "uint16",
+                "description": "Data type of the image. \"uint16\": values are clipped to [0, 8] and scaled\nlinearly to the full uint16 range. \"float32\": original values. We recommend\nuint16, since many processing tasks and display software may not correctly\nsupport the original data type and range.",
+                "enum": [
+                  "uint16",
+                  "float32"
+                ],
+                "title": "Dtype",
                 "type": "string"
               },
-              "target_shard_size": {
-                "default": 2048,
-                "description": "Target size in pixels of the shards along y and x. Rounded to the closest whole\nnumber of tiles (at least one).",
-                "title": "Target Shard Size",
-                "type": "integer"
+              "add_z_singleton": {
+                "default": false,
+                "description": "Whether to add a singleton Z dimension to the OME-Zarr. This is useful to use some\nof the tools (like the Fractal feature explorer) that require Z singleton\ndimensions.",
+                "title": "Add Z Singleton",
+                "type": "boolean"
+              },
+              "fake_a_plate": {
+                "default": false,
+                "description": "Whether to create a fake plate structure with a single well \"A01\" containing the\nmosaic image. This is useful to use some tools that need plates (e.g. Fractal\nfeature explorer).",
+                "title": "Fake A Plate",
+                "type": "boolean"
               }
             },
-            "title": "Shards",
+            "title": "OutputParameters",
             "type": "object"
           }
         },
@@ -393,12 +394,15 @@
           "advanced_parameters": {
             "$ref": "#/$defs/AdvancedBDConverterParameters",
             "default": {
-              "convert_to_uint16": true,
-              "fake_a_plate": false,
-              "add_z_singleton": false,
-              "storage": {
-                "mode": "Chunks",
-                "target_chunk_size": 512
+              "mosaic": {
+                "chunk_side": 1024,
+                "chunks_per_shard_side": null,
+                "layout": "aligned"
+              },
+              "output": {
+                "add_z_singleton": false,
+                "dtype": "uint16",
+                "fake_a_plate": false
               },
               "strict_mode": false,
               "convert_first_n_events": null
