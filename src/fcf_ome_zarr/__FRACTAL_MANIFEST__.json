@@ -243,9 +243,9 @@
               "mosaic": {
                 "$ref": "#/$defs/MosaicParameters",
                 "default": {
-                  "layout": "aligned",
-                  "chunk_side": 1024,
-                  "chunks_per_shard_side": null
+                  "layout": "column",
+                  "target_chunk_size": 1024,
+                  "chunks_per_shard": null
                 },
                 "title": "Mosaic"
               },
@@ -286,20 +286,23 @@
             "description": "How the images are arranged in the mosaic and how it is stored.",
             "properties": {
               "layout": {
-                "const": "aligned",
-                "default": "aligned",
-                "description": "How the images are placed in the mosaic. \"aligned\": one image per tile of a\nregular grid, with tiles the size of the largest image.",
+                "default": "column",
+                "description": "How the images are placed in the mosaic:\n- `\"column\"`: images are stacked in columns inside each chunk, with little\n  padding.\n- `\"row\"`: one image per tile of a regular grid, with tiles the size of the\n  largest image, filled row by row.",
+                "enum": [
+                  "column",
+                  "row"
+                ],
                 "title": "Layout",
                 "type": "string"
               },
-              "chunk_side": {
+              "target_chunk_size": {
                 "default": 1024,
-                "description": "Target size in pixels of the chunks along y and x. Rounded to the closest whole\nnumber of tiles (at least one). Each chunk holds a single channel.",
+                "description": "Target size in pixels of the chunks along y and x. Each chunk holds a single\nchannel.",
                 "exclusiveMinimum": 0,
-                "title": "Chunk Side",
+                "title": "Target Chunk Size",
                 "type": "integer"
               },
-              "chunks_per_shard_side": {
+              "chunks_per_shard": {
                 "anyOf": [
                   {
                     "exclusiveMinimum": 0,
@@ -311,7 +314,7 @@
                 ],
                 "default": null,
                 "description": "If provided, the chunks are grouped in shards of n x n chunks, with n this value,\nto reduce the number of files. If None, the image is not sharded.",
-                "title": "Chunks Per Shard Side"
+                "title": "Chunks Per Shard"
               }
             },
             "title": "MosaicParameters",
@@ -395,9 +398,9 @@
             "$ref": "#/$defs/AdvancedBDConverterParameters",
             "default": {
               "mosaic": {
-                "chunk_side": 1024,
-                "chunks_per_shard_side": null,
-                "layout": "aligned"
+                "chunks_per_shard": null,
+                "layout": "column",
+                "target_chunk_size": 1024
               },
               "output": {
                 "add_z_singleton": false,

@@ -26,9 +26,12 @@ def make_layout(
     )
 
 
-def aligned_grid_shape(n_images: int, tile: tuple[int, int]) -> tuple[int, int]:
-    """(n_rows, n_cols) of an aligned layout of n_images images of the tile size."""
-    layout = make_layout([tile] * n_images, layout="aligned")
+def row_grid_shape(n_images: int, tile: tuple[int, int]) -> tuple[int, int]:
+    """(n_rows, n_cols) of a row layout of n_images images of the tile size.
+
+    With one tile per chunk, the tile grid is the chunk grid.
+    """
+    layout = make_layout([tile] * n_images, layout="row", target_chunk_size=1)
     return layout.size.y // tile[0], layout.size.x // tile[1]
 
 
@@ -42,24 +45,24 @@ def aligned_grid_shape(n_images: int, tile: tuple[int, int]) -> tuple[int, int]:
         (16, (40, 10), 2, 8),
     ],
 )
-def test_aligned_grid_shape_balances_mosaic_aspect(
+def test_row_grid_shape_balances_mosaic_aspect(
     n_images: int, tile: tuple[int, int], n_rows: int, n_cols: int
 ):
-    assert aligned_grid_shape(n_images, tile) == (n_rows, n_cols)
+    assert row_grid_shape(n_images, tile) == (n_rows, n_cols)
 
 
 @pytest.mark.parametrize("tile", [(10, 10), (10, 40), (40, 10), (73, 104)])
-def test_aligned_grid_fits_all_images_without_empty_row(tile: tuple[int, int]):
+def test_row_grid_fits_all_images_without_empty_row(tile: tuple[int, int]):
     for n_images in range(1, 30):
-        n_rows, n_cols = aligned_grid_shape(n_images, tile)
+        n_rows, n_cols = row_grid_shape(n_images, tile)
         assert n_rows * n_cols >= n_images, n_images
         assert (n_rows - 1) * n_cols < n_images, n_images
 
 
-def test_aligned_images_fill_tiles_row_by_row():
-    # Tile is the max shape along each axis, the grid is 2 x 2
+def test_row_images_fill_tiles_row_by_row():
+    # Tile is the max shape along each axis, one chunk of 2 x 2 tiles
     shapes = [(5, 10), (8, 6), (3, 3)]
-    layout = make_layout(shapes, layout="aligned")
+    layout = make_layout(shapes, layout="row", target_chunk_size=16)
 
     assert layout.shapes == tuple(shapes)
     assert layout.origins == ((0, 0), (0, 10), (8, 0))
@@ -67,7 +70,7 @@ def test_aligned_images_fill_tiles_row_by_row():
 
 
 @pytest.mark.parametrize(
-    "tile, chunk_side, expected",
+    "tile, target_chunk_size, expected",
     [
         # S8 tile: 512 / 41 = 12.5 rounds to 12, 512 / 104 = 4.9 rounds to 5
         ((41, 104), 512, (492, 520)),
@@ -78,27 +81,77 @@ def test_aligned_images_fill_tiles_row_by_row():
         ((1000, 600), 512, (1000, 600)),
     ],
 )
-def test_aligned_chunks_are_closest_whole_tiles(
-    tile: tuple[int, int], chunk_side: int, expected: tuple[int, int]
+def test_row_chunks_are_closest_whole_tiles(
+    tile: tuple[int, int], target_chunk_size: int, expected: tuple[int, int]
 ):
-    layout = make_layout([tile], layout="aligned", chunk_side=chunk_side)
+    layout = make_layout([tile], layout="row", target_chunk_size=target_chunk_size)
     assert layout.chunk == expected
 
 
 @pytest.mark.parametrize(
-    "chunks_per_shard_side, expected",
+    "chunks_per_shard, expected",
     [(None, None), (1, (492, 520)), (3, (1476, 1560))],
 )
 def test_shards_are_n_by_n_chunks(
-    chunks_per_shard_side: int | None, expected: tuple[int, int] | None
+    chunks_per_shard: int | None, expected: tuple[int, int] | None
 ):
     layout = make_layout(
         [(41, 104)],
-        layout="aligned",
-        chunk_side=512,
-        chunks_per_shard_side=chunks_per_shard_side,
+        layout="row",
+        target_chunk_size=512,
+        chunks_per_shard=chunks_per_shard,
     )
     assert layout.shard == expected
+
+
+@pytest.mark.parametrize(
+    "layout, origins, size",
+    [
+        # 3 x 2 grid, filled column by column
+        ("column", ((0, 0), (10, 0), (20, 0), (0, 10), (10, 10)), (30, 20)),
+        # 2 x 3 grid, filled row by row
+        ("row", ((0, 0), (0, 10), (0, 20), (10, 0), (10, 10)), (20, 30)),
+    ],
+)
+def test_chunk_grid_order(
+    layout: str, origins: tuple[tuple[int, int], ...], size: tuple[int, int]
+):
+    # One 10 x 10 px image per chunk, 5 chunks
+    target_chunk_size = 10 if layout == "column" else 1
+    mosaic = make_layout(
+        [(10, 10)] * 5, layout=layout, target_chunk_size=target_chunk_size
+    )
+
+    assert mosaic.origins == origins
+    assert mosaic.size == size
+
+
+def test_column_packs_columns_then_chunks():
+    # Chunks of 25 x 20 px hold 2 columns of the 10 px image width
+    layout = make_layout(
+        [(10, 10), (10, 10), (10, 10), (20, 10), (5, 10), (10, 10)],
+        layout="column",
+        target_chunk_size=25,
+    )
+
+    assert layout.chunk == (25, 20)
+    # Image 2 starts a column, image 3 a chunk, image 4 fills its column exactly.
+    # The 2 chunks are stacked in a single grid column.
+    assert layout.origins == ((0, 0), (10, 0), (0, 10), (25, 0), (45, 0), (25, 10))
+    assert layout.size == (50, 20)
+
+
+@pytest.mark.parametrize(
+    "shapes, match",
+    [
+        ([(30, 10)], "tallest image height"),
+        ([(5, 30)], "image width"),
+        ([(5, 10), (5, 12)], "same width"),
+    ],
+)
+def test_column_invalid_images_raise(shapes: list[tuple[int, int]], match: str):
+    with pytest.raises(ValueError, match=match):
+        make_layout(shapes, layout="column", target_chunk_size=25)
 
 
 def test_layout_without_images_raises():
@@ -107,7 +160,7 @@ def test_layout_without_images_raises():
 
 
 def test_roi_covers_actual_image_extent():
-    layout = make_layout([(5, 10), (8, 6)], pixel_size=(0.5, 2.0), layout="aligned")
+    layout = make_layout([(5, 10), (8, 6)], pixel_size=(0.5, 2.0), layout="row")
     roi = layout.get_roi(1)
     slices = {s.axis_name: s for s in roi.slices}
 

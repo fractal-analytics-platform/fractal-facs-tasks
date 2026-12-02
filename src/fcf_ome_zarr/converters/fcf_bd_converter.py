@@ -62,9 +62,9 @@ def fcf_bd_converter(
     The images are read either from a folder of TIFF files, or reconstructed
     directly from the raw waveforms of a `.cvw` file.
 
-    Each image is placed in its own tile of the mosaic and recorded as a ROI in
-    the "FOV_ROI_table". If an FCS file is given, its raw event data is saved as
-    the "fcs_events" feature table.
+    The images are placed in the mosaic following the chosen layout, and each is
+    recorded as a ROI in the "FOV_ROI_table". If an FCS file is given, its raw
+    event data is saved as the "fcs_events" feature table.
 
     Args:
         zarr_dir: path of the directory where the new OME-Zarrs will be

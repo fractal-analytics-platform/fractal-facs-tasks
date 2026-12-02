@@ -17,7 +17,7 @@ from fcf_ome_zarr.converters.utils import (
     OutputParameters,
 )
 from fcf_ome_zarr.utils import sanitize_string
-from tests.conftest import ExampleBDDataset
+from tests.conftest import EXAMPLE_MOSAIC, ExampleBDDataset
 
 
 def run_converter(
@@ -31,7 +31,9 @@ def run_converter(
     """Run the converter without a plate and return the mosaic zarr url.
 
     Other keyword arguments are advanced parameters (e.g. `mosaic`, `output`).
+    `EXAMPLE_MOSAIC` is used unless `mosaic` is given.
     """
+    advanced.setdefault("mosaic", EXAMPLE_MOSAIC)
     result = fcf_bd_converter(
         input_path=str(tiff_dir),
         zarr_dir=str(tmp_path),
@@ -82,28 +84,33 @@ def large_tiff_dir(tmp_path: Path, make_tiff: Callable[..., Path]) -> Path:
     return tiff_dir
 
 
-def test_without_sharding_chunks_are_closest_whole_tiles(
-    tmp_path: Path, large_tiff_dir: Path
+@pytest.mark.parametrize("layout", ["row", "column"])
+def test_without_sharding_chunks_hold_whole_images(
+    tmp_path: Path, large_tiff_dir: Path, layout: str
 ):
     zarr_url = run_converter(
         tmp_path,
         large_tiff_dir,
-        mosaic=MosaicParameters(layout="aligned", chunk_side=1000),
+        mosaic=MosaicParameters(layout=layout, target_chunk_size=1000),
     )
     array = open_ome_zarr_container(zarr_url).get_image().zarr_array
 
-    # 1000 px is 5 x 3.3 tiles of 200 x 300 px, rounded to 5 x 3 tiles.
+    # Images are 200 x 300 px. Row: 5 x 3.3 tiles, rounded to 5 x 3 tiles.
+    # Column: 1000 px high, with 3 columns of 300 px.
     # Each chunk holds a single channel.
     assert array.chunks == (1, 1000, 900)
     assert array.shards is None
 
 
-def test_with_sharding_shards_are_n_by_n_chunks(tmp_path: Path, large_tiff_dir: Path):
+@pytest.mark.parametrize("layout", ["row", "column"])
+def test_with_sharding_shards_are_n_by_n_chunks(
+    tmp_path: Path, large_tiff_dir: Path, layout: str
+):
     zarr_url = run_converter(
         tmp_path,
         large_tiff_dir,
         mosaic=MosaicParameters(
-            layout="aligned", chunk_side=1000, chunks_per_shard_side=2
+            layout=layout, target_chunk_size=1000, chunks_per_shard=2
         ),
         output=OutputParameters(add_z_singleton=True),
     )
@@ -114,13 +121,26 @@ def test_with_sharding_shards_are_n_by_n_chunks(tmp_path: Path, large_tiff_dir: 
     assert array.shards == (1, 1, 2000, 1800)
 
 
+@pytest.mark.parametrize(
+    "mosaic",
+    [
+        MosaicParameters(layout="row"),
+        # Small enough to spread the 4 example images over several columns
+        MosaicParameters(layout="column", target_chunk_size=150),
+    ],
+    ids=["row", "column"],
+)
 @pytest.mark.parametrize("add_z_singleton", [True, False])
 def test_fov_rois_match_source_tiff_pages(
-    tmp_path: Path, example_bd_dataset: ExampleBDDataset, add_z_singleton: bool
+    tmp_path: Path,
+    example_bd_dataset: ExampleBDDataset,
+    add_z_singleton: bool,
+    mosaic: MosaicParameters,
 ):
     zarr_url = run_converter(
         tmp_path,
         example_bd_dataset.tiff_dir,
+        mosaic=mosaic,
         output=OutputParameters(add_z_singleton=add_z_singleton, dtype="float32"),
     )
     ome_zarr = open_ome_zarr_container(zarr_url)
@@ -178,7 +198,8 @@ def test_converter_writes_image_inside_fake_plate(
         input_path=str(tiff_dir),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
-            output=OutputParameters(fake_a_plate=True)
+            mosaic=EXAMPLE_MOSAIC,
+            output=OutputParameters(fake_a_plate=True),
         ),
     )
     assert result is not None

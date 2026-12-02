@@ -8,17 +8,20 @@ from pydantic import BaseModel, Field, PositiveInt
 class MosaicParameters(BaseModel):
     """How the images are arranged in the mosaic and how it is stored."""
 
-    layout: Literal["aligned"] = "aligned"
+    layout: Literal["column", "row"] = "column"
     """
-    How the images are placed in the mosaic. "aligned": one image per tile of a
-    regular grid, with tiles the size of the largest image.
+    How the images are placed in the mosaic:
+    - `"column"`: images are stacked in columns inside each chunk, with little
+      padding.
+    - `"row"`: one image per tile of a regular grid, with tiles the size of the
+      largest image, filled row by row.
     """
-    chunk_side: PositiveInt = 1024
+    target_chunk_size: PositiveInt = 1024
     """
-    Target size in pixels of the chunks along y and x. Rounded to the closest whole
-    number of tiles (at least one). Each chunk holds a single channel.
+    Target size in pixels of the chunks along y and x. Each chunk holds a single
+    channel.
     """
-    chunks_per_shard_side: Optional[PositiveInt] = None
+    chunks_per_shard: Optional[PositiveInt] = None
     """
     If provided, the chunks are grouped in shards of n x n chunks, with n this value,
     to reduce the number of files. If None, the image is not sharded.

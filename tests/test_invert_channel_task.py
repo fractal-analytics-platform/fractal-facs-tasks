@@ -129,7 +129,7 @@ def test_existing_inverted_label_raises(zarr_url: str):
 
 def test_sharded_image(convert_bd_s8: Callable[..., str]):
     zarr_url = convert_bd_s8(
-        mosaic=MosaicParameters(layout="aligned", chunk_side=1, chunks_per_shard_side=2)
+        mosaic=MosaicParameters(layout="row", target_chunk_size=1, chunks_per_shard=2)
     )
     invert_channel_task(zarr_url=zarr_url, channel_label=CHANNEL)
 

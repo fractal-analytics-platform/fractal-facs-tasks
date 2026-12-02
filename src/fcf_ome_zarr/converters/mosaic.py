@@ -3,7 +3,7 @@
 import math
 from collections.abc import Sequence
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import tifffile
 from ngio import Roi, RoiSlice
@@ -28,7 +28,7 @@ class ImageShape(NamedTuple):
 
 
 class _TileSize(NamedTuple):
-    """Tile size of the aligned layout, equal to the max (y, x) shape of all images"""
+    """Tile size of the row layout, equal to the max (y, x) shape of all images"""
 
     y: int
     x: int
@@ -41,19 +41,30 @@ class MosaicSize(NamedTuple):
     x: int
 
 
+class _ChunkPosition(NamedTuple):
+    """Index of the chunk holding an image, and the image (y, x) origin within it"""
+
+    chunk: int
+    y: int
+    x: int
+
+
 class MosaicLayout:
     """Position of each image in the mosaic, and the chunk and shard shapes.
 
-    The placement follows `parameters.layout`. Every chunk holds only whole images.
+    The images fill the chunks one at a time, and the chunks fill a grid that is as
+    square as possible, so that at most the last chunk is partly empty. The
+    "column" layout fills both column by column, the "row" layout row by row.
+    Every chunk holds only whole images. Shards group n x n chunks for storage only.
 
     Attributes:
         shapes: (y, x) shape of each image, in image order.
         pixel_size: (y, x) pixel size in micrometers, shared by all images.
         channel_labels: Channel labels, shared by all images.
-        origins: (y, x) origin of each image in the mosaic in pixels, in image order.
-        size: Total (y, x) size of the mosaic, in pixels.
         chunk: (y, x) chunk shape, in pixels.
         shard: (y, x) shard shape in pixels, or None without sharding.
+        origins: (y, x) origin of each image in the mosaic in pixels, in image order.
+        size: Total (y, x) size of the mosaic, in pixels.
     """
 
     def __init__(
@@ -63,7 +74,7 @@ class MosaicLayout:
         channel_labels: tuple[str, ...],
         parameters: MosaicParameters,
     ) -> None:
-        """Place the images as set by `parameters.layout`.
+        """Place the images as set by `parameters`.
 
         Args:
             shapes: (y, x) shape of each image, in image order.
@@ -78,13 +89,18 @@ class MosaicLayout:
         self.channel_labels = channel_labels
 
         match parameters.layout:
-            case "aligned":
-                self.origins, self.size, self.chunk = self._place_aligned(
-                    parameters.chunk_side
+            case "column":
+                positions, self.chunk = self._fill_chunks_column(
+                    parameters.target_chunk_size
+                )
+            case "row":
+                positions, self.chunk = self._fill_chunks_row(
+                    parameters.target_chunk_size
                 )
 
-        n = parameters.chunks_per_shard_side
+        n = parameters.chunks_per_shard
         self.shard = None if n is None else (n * self.chunk[0], n * self.chunk[1])
+        self.origins, self.size = self._place_chunks(positions, parameters.layout)
 
     @property
     def n_images(self) -> int:
@@ -111,33 +127,104 @@ class MosaicLayout:
         )
         return Roi(name=str(i), slices=slices, space="world")
 
-    def _place_aligned(
-        self, chunk_side: int
-    ) -> tuple[tuple[tuple[int, int], ...], MosaicSize, tuple[int, int]]:
-        """One image per tile of a regular grid, with tiles of the largest image shape.
+    def _fill_chunks_row(
+        self, target_chunk_size: int
+    ) -> tuple[list[_ChunkPosition], tuple[int, int]]:
+        """One image per tile, with tiles of the largest image shape.
 
-        Images fill the grid row by row, from the top left corner of each tile. The
-        number of columns makes the mosaic as square as possible. Chunks are the whole
-        number of tiles closest to `chunk_side` pixels along each axis (at least one).
+        Chunks are the whole number of tiles closest to `target_chunk_size` pixels along
+        each axis (at least one). In image order, images fill the tiles of a chunk
+        row by row, from the top left corner of each tile, then the next chunk.
 
         Returns:
-            The origins of the images, the mosaic size and the chunk shape.
+            The chunk position of each image, and the chunk shape.
         """
         tile = _TileSize(
             y=max(s.y for s in self.shapes), x=max(s.x for s in self.shapes)
         )
-        n_cols = math.ceil(math.sqrt(self.n_images * tile.y / tile.x))
-        n_rows = math.ceil(self.n_images / n_cols)
-        origins = tuple(
-            ((i // n_cols) * tile.y, (i % n_cols) * tile.x)
-            for i in range(self.n_images)
-        )
-        size = MosaicSize(y=n_rows * tile.y, x=n_cols * tile.x)
-        chunk = (
-            max(1, round(chunk_side / tile.y)) * tile.y,
-            max(1, round(chunk_side / tile.x)) * tile.x,
-        )
-        return origins, size, chunk
+        tiles_y = max(1, round(target_chunk_size / tile.y))
+        tiles_x = max(1, round(target_chunk_size / tile.x))
+        positions = []
+        for i in range(self.n_images):
+            chunk_i, tile_i = divmod(i, tiles_y * tiles_x)
+            row, col = divmod(tile_i, tiles_x)
+            positions.append(_ChunkPosition(chunk_i, row * tile.y, col * tile.x))
+        return positions, (tiles_y * tile.y, tiles_x * tile.x)
+
+    def _fill_chunks_column(
+        self, target_chunk_size: int
+    ) -> tuple[list[_ChunkPosition], tuple[int, int]]:
+        """Images stacked top to bottom in columns, with whole columns in each chunk.
+
+        Chunks are `target_chunk_size` pixels high, and hold as many columns of the
+        image width as fit in `target_chunk_size`. In image order, each image goes
+        below the previous one, or at the top of the next column if it doesn't fit.
+        After the last column of a chunk, the next chunk starts.
+
+        Returns:
+            The chunk position of each image, and the chunk shape.
+        """
+        widths = sorted({s.x for s in self.shapes})
+        if len(widths) != 1:
+            raise ValueError(
+                f"The column layout needs images of the same width, got {widths}"
+            )
+        width = widths[0]
+        max_height = max(s.y for s in self.shapes)
+        if target_chunk_size < max(max_height, width):
+            raise ValueError(
+                f"The column layout needs a target chunk size ({target_chunk_size}) "
+                f"of at least the tallest image height ({max_height}) and the image "
+                f"width ({width})"
+            )
+        n_cols = target_chunk_size // width
+
+        positions = []
+        chunk_i = col = y = 0
+        for shape in self.shapes:
+            if y + shape.y > target_chunk_size:
+                y, col = 0, col + 1
+                if col == n_cols:
+                    col, chunk_i = 0, chunk_i + 1
+            positions.append(_ChunkPosition(chunk_i, y, col * width))
+            y += shape.y
+        return positions, (target_chunk_size, n_cols * width)
+
+    def _place_chunks(
+        self, positions: list[_ChunkPosition], layout: Literal["column", "row"]
+    ) -> tuple[tuple[tuple[int, int], ...], MosaicSize]:
+        """Place the chunks on a grid that is as square as possible.
+
+        The "column" layout fills the grid column by column, the "row" layout row by
+        row, so that only the last column (or row) is partly filled.
+
+        Returns:
+            The (y, x) origin of each image in the mosaic, and the mosaic size.
+        """
+        chunk_y, chunk_x = self.chunk
+        n_chunks = positions[-1].chunk + 1
+        match layout:
+            case "column":
+                # Same rule on the transposed grid
+                n_cols, n_rows = _square_grid(n_chunks, (chunk_x, chunk_y))
+            case "row":
+                n_rows, n_cols = _square_grid(n_chunks, self.chunk)
+
+        origins = []
+        for position in positions:
+            match layout:
+                case "column":
+                    col, row = divmod(position.chunk, n_rows)
+                case "row":
+                    row, col = divmod(position.chunk, n_cols)
+            origins.append((row * chunk_y + position.y, col * chunk_x + position.x))
+        return tuple(origins), MosaicSize(y=n_rows * chunk_y, x=n_cols * chunk_x)
+
+
+def _square_grid(n_cells: int, cell: tuple[int, int]) -> tuple[int, int]:
+    """(n_rows, n_cols) of a row-major grid of (y, x) cells, as square as possible"""
+    n_cols = math.ceil(math.sqrt(n_cells * cell[0] / cell[1]))
+    return math.ceil(n_cells / n_cols), n_cols
 
 
 class TiffMetadata(NamedTuple):

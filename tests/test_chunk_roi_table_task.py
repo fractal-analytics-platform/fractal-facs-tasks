@@ -25,7 +25,7 @@ def _roi_boxes_px(zarr_url: str, table_name: str) -> list[tuple[int, int, int, i
     [
         # Chunks of one tile
         (
-            MosaicParameters(layout="aligned", chunk_side=1),
+            MosaicParameters(layout="row", target_chunk_size=1),
             1,
             "chunk_ROI_table_1x1",
             [
@@ -37,14 +37,14 @@ def _roi_boxes_px(zarr_url: str, table_name: str) -> list[tuple[int, int, int, i
         ),
         # Shards of 2 x 2 one tile chunks are used instead of the chunks
         (
-            MosaicParameters(layout="aligned", chunk_side=1, chunks_per_shard_side=2),
+            MosaicParameters(layout="row", target_chunk_size=1, chunks_per_shard=2),
             1,
             "shard_ROI_table_1x1",
             [(0, 146, 0, 208)],
         ),
         # Chunks of 2 x 1 tiles, 2 x 2 chunks per ROI, clipped to the image
         (
-            MosaicParameters(layout="aligned", chunk_side=150),
+            MosaicParameters(layout="row", target_chunk_size=150),
             2,
             "chunk_ROI_table_2x2",
             [(0, 146, 0, 208)],
