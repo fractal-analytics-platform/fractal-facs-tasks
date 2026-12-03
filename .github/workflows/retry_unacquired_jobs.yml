@@ -1,0 +1,37 @@
+name: Retry jobs that never got a runner
+
+# GitHub-hosted macOS runners sometimes fail with "The job was not acquired by
+# Runner of type hosted" (capacity constraints). Such jobs never start any step.
+# Re-run only those, up to 3 attempts. Real test failures are not retried.
+# Note: workflow_run workflows only take effect once on the default branch.
+
+on:
+  workflow_run:
+    workflows: ["CI (build and test)"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run if a job never started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          # Failed jobs of the latest attempt that have no steps were never started
+          unstarted=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "failure" and ((.steps // []) | length == 0))] | length')
+          echo "Jobs that never started: ${unstarted}"
+          if [ "${unstarted}" -gt 0 ]; then
+            gh run rerun "${RUN_ID}" --failed
+          fi

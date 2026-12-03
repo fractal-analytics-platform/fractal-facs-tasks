@@ -18,6 +18,11 @@ jobs:
       matrix:
         os: [ubuntu-22.04, macos-latest]
         python-version: ["3.13", "3.14"]
+        exclude:
+          # macOS arm64 runners are capacity-constrained: test a single Python
+          # version there (Ubuntu covers both)
+          - os: macos-latest
+            python-version: "3.13"
     name: "Core, Python ${{  matrix.python-version }}, ${{  matrix.os }}"
     runs-on: ${{  matrix.os }}
     timeout-minutes: 10
