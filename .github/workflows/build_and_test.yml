@@ -16,8 +16,14 @@ jobs:
   tests:
     strategy:
       matrix:
-        os: [ubuntu-22.04, macos-latest]
+        # macOS arm64 runners are capacity-constrained and often slow to start:
+        # skip them on pull requests, run them on main, tags, releases and manual runs
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["ubuntu-22.04", "macos-latest"]') }}
         python-version: ["3.13", "3.14"]
+        exclude:
+          # On macOS test a single Python version (Ubuntu covers both)
+          - os: macos-latest
+            python-version: "3.13"
     name: "Core, Python ${{  matrix.python-version }}, ${{  matrix.os }}"
     runs-on: ${{  matrix.os }}
     timeout-minutes: 10
