@@ -1,9 +1,10 @@
 """Mosaic layout shared by the converters."""
 
+import functools
 import math
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
 import tifffile
 from ngio import Roi, RoiSlice
@@ -61,6 +62,7 @@ class MosaicLayout:
         shapes: (y, x) shape of each image, in image order.
         pixel_size: (y, x) pixel size in micrometers, shared by all images.
         channel_labels: Channel labels, shared by all images.
+        layout_parameters: Mosaic parameters of the converter.
         chunk: (y, x) chunk shape, in pixels.
         shard: (y, x) shard shape in pixels, or None without sharding.
         origins: (y, x) origin of each image in the mosaic in pixels, in image order.
@@ -87,20 +89,22 @@ class MosaicLayout:
         self.shapes = tuple(shapes)
         self.pixel_size = pixel_size
         self.channel_labels = channel_labels
+        self.layout_parameters = parameters
 
         match parameters.layout:
             case "column":
-                positions, self.chunk = self._fill_chunks_column(
-                    parameters.target_chunk_size
-                )
+                positions, self.chunk = self._fill_chunks_column()
             case "row":
-                positions, self.chunk = self._fill_chunks_row(
-                    parameters.target_chunk_size
-                )
+                positions, self.chunk = self._fill_chunks_row()
 
         n = parameters.chunks_per_shard
         self.shard = None if n is None else (n * self.chunk[0], n * self.chunk[1])
-        self.origins, self.size = self._place_chunks(positions, parameters.layout)
+        chunk_origins, self.size = self._place_chunks(positions)
+        self.origins = tuple(
+            (chunk_origins[p.chunk][0] + p.y, chunk_origins[p.chunk][1] + p.x)
+            for p in positions
+        )
+        self._processing_rois = self._build_processing_rois(chunk_origins, positions)
 
     @property
     def n_images(self) -> int:
@@ -114,22 +118,36 @@ class MosaicLayout:
 
     def get_roi(self, i: int) -> Roi:
         """ROI named `str(i)` covering the actual extent of image `i`"""
-        y0, x0 = self.origins[i]
-        shape = self.shapes[i]
-        pixel_size = self.pixel_size
+        return self._world_roi(str(i), self.origins[i], self.shapes[i])
+
+    def get_processing_rois(self) -> list[Roi]:
+        """ROIs named `str(i)` holding whole images, to process the mosaic by blocks.
+
+        One ROI per chunk that holds images. The last chunk is cropped to its images,
+        or merged with its neighbouring chunk if it is filled less than
+        `min_last_chunk_fill`.
+        """
+        return list(self._processing_rois)
+
+    def _world_roi(
+        self, name: str, origin: tuple[int, int], shape: tuple[int, int]
+    ) -> Roi:
+        """ROI in world coordinates, from a (y, x) origin and shape in pixels"""
         slices = (
             RoiSlice(
-                axis_name="x", start=x0 * pixel_size.x, length=shape.x * pixel_size.x
+                axis_name="x",
+                start=origin[1] * self.pixel_size.x,
+                length=shape[1] * self.pixel_size.x,
             ),
             RoiSlice(
-                axis_name="y", start=y0 * pixel_size.y, length=shape.y * pixel_size.y
+                axis_name="y",
+                start=origin[0] * self.pixel_size.y,
+                length=shape[0] * self.pixel_size.y,
             ),
         )
-        return Roi(name=str(i), slices=slices, space="world")
+        return Roi(name=name, slices=slices, space="world")
 
-    def _fill_chunks_row(
-        self, target_chunk_size: int
-    ) -> tuple[list[_ChunkPosition], tuple[int, int]]:
+    def _fill_chunks_row(self) -> tuple[list[_ChunkPosition], tuple[int, int]]:
         """One image per tile, with tiles of the largest image shape.
 
         Chunks are the whole number of tiles closest to `target_chunk_size` pixels along
@@ -142,8 +160,8 @@ class MosaicLayout:
         tile = _TileSize(
             y=max(s.y for s in self.shapes), x=max(s.x for s in self.shapes)
         )
-        tiles_y = max(1, round(target_chunk_size / tile.y))
-        tiles_x = max(1, round(target_chunk_size / tile.x))
+        tiles_y = max(1, round(self.layout_parameters.target_chunk_size / tile.y))
+        tiles_x = max(1, round(self.layout_parameters.target_chunk_size / tile.x))
         positions = []
         for i in range(self.n_images):
             chunk_i, tile_i = divmod(i, tiles_y * tiles_x)
@@ -151,9 +169,7 @@ class MosaicLayout:
             positions.append(_ChunkPosition(chunk_i, row * tile.y, col * tile.x))
         return positions, (tiles_y * tile.y, tiles_x * tile.x)
 
-    def _fill_chunks_column(
-        self, target_chunk_size: int
-    ) -> tuple[list[_ChunkPosition], tuple[int, int]]:
+    def _fill_chunks_column(self) -> tuple[list[_ChunkPosition], tuple[int, int]]:
         """Images stacked top to bottom in columns, with whole columns in each chunk.
 
         Chunks are `target_chunk_size` pixels high, and hold as many columns of the
@@ -171,54 +187,104 @@ class MosaicLayout:
             )
         width = widths[0]
         max_height = max(s.y for s in self.shapes)
-        if target_chunk_size < max(max_height, width):
+        if self.layout_parameters.target_chunk_size < max(max_height, width):
             raise ValueError(
-                f"The column layout needs a target chunk size ({target_chunk_size}) "
+                "The column layout needs a target chunk size "
+                f"({self.layout_parameters.target_chunk_size}) "
                 f"of at least the tallest image height ({max_height}) and the image "
                 f"width ({width})"
             )
-        n_cols = target_chunk_size // width
+        n_cols = self.layout_parameters.target_chunk_size // width
 
         positions = []
         chunk_i = col = y = 0
         for shape in self.shapes:
-            if y + shape.y > target_chunk_size:
+            if y + shape.y > self.layout_parameters.target_chunk_size:
                 y, col = 0, col + 1
                 if col == n_cols:
                     col, chunk_i = 0, chunk_i + 1
             positions.append(_ChunkPosition(chunk_i, y, col * width))
             y += shape.y
-        return positions, (target_chunk_size, n_cols * width)
+        return positions, (self.layout_parameters.target_chunk_size, n_cols * width)
 
     def _place_chunks(
-        self, positions: list[_ChunkPosition], layout: Literal["column", "row"]
-    ) -> tuple[tuple[tuple[int, int], ...], MosaicSize]:
+        self, positions: list[_ChunkPosition]
+    ) -> tuple[list[tuple[int, int]], MosaicSize]:
         """Place the chunks on a grid that is as square as possible.
 
         The "column" layout fills the grid column by column, the "row" layout row by
         row, so that only the last column (or row) is partly filled.
 
         Returns:
-            The (y, x) origin of each image in the mosaic, and the mosaic size.
+            The (y, x) origin of each chunk in the mosaic, and the mosaic size.
         """
-        chunk_y, chunk_x = self.chunk
         n_chunks = positions[-1].chunk + 1
-        match layout:
+        match self.layout_parameters.layout:
             case "column":
                 # Same rule on the transposed grid
-                n_cols, n_rows = _square_grid(n_chunks, (chunk_x, chunk_y))
+                n_cols, n_rows = _square_grid(n_chunks, self.chunk[::-1])
             case "row":
                 n_rows, n_cols = _square_grid(n_chunks, self.chunk)
+        if n_chunks == 2:
+            # Edge case: the square grid would put 2 chunks in one column ("column")
+            # or row ("row"), so the last one would have no neighbour to merge with
+            n_rows, n_cols = (
+                (1, 2) if self.layout_parameters.layout == "column" else (2, 1)
+            )
 
-        origins = []
-        for position in positions:
-            match layout:
+        chunk_origins = []
+        for chunk_i in range(n_chunks):
+            match self.layout_parameters.layout:
                 case "column":
-                    col, row = divmod(position.chunk, n_rows)
+                    col, row = divmod(chunk_i, n_rows)
                 case "row":
-                    row, col = divmod(position.chunk, n_cols)
-            origins.append((row * chunk_y + position.y, col * chunk_x + position.x))
-        return tuple(origins), MosaicSize(y=n_rows * chunk_y, x=n_cols * chunk_x)
+                    row, col = divmod(chunk_i, n_cols)
+            chunk_origins.append((row * self.chunk[0], col * self.chunk[1]))
+        return chunk_origins, MosaicSize(
+            y=n_rows * self.chunk[0], x=n_cols * self.chunk[1]
+        )
+
+    def _build_processing_rois(
+        self,
+        chunk_origins: list[tuple[int, int]],
+        positions: list[_ChunkPosition],
+    ) -> list[Roi]:
+        """Processing ROIs: one per chunk that holds images.
+
+        The last chunk is cropped to its images. If the images fill less than
+        `min_last_chunk_fill` of its area, they are merged with the neighbouring
+        chunk on the left ("column") or above ("row"), so that no ROI is mostly
+        empty.
+        """
+        rois = [self._world_roi("", origin, self.chunk) for origin in chunk_origins]
+
+        last = len(chunk_origins) - 1
+        in_last = [i for i, p in enumerate(positions) if p.chunk == last]
+        cropped = functools.reduce(Roi.union, (self.get_roi(i) for i in in_last))
+        fill = sum(self.shapes[i].y * self.shapes[i].x for i in in_last) / (
+            self.chunk[0] * self.chunk[1]
+        )
+
+        y, x = chunk_origins[last]
+        match self.layout_parameters.layout:
+            case "column":
+                neighbour = (y, x - self.chunk[1])
+            case "row":
+                neighbour = (y - self.chunk[0], x)
+        # Edge case: a single chunk has no neighbour, so it is never merged
+        if (
+            fill < self.layout_parameters.min_last_chunk_fill
+            and neighbour in chunk_origins
+        ):
+            rois.pop()
+            n = chunk_origins.index(neighbour)
+            rois[n] = rois[n].union(cropped)
+        else:
+            rois[last] = cropped
+        return [
+            Roi(name=str(i), slices=roi.slices, space="world")
+            for i, roi in enumerate(rois)
+        ]
 
 
 def _square_grid(n_cells: int, cell: tuple[int, int]) -> tuple[int, int]:

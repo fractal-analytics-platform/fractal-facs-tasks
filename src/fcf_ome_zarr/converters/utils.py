@@ -1,6 +1,6 @@
 """Input parameter models of the BD converter."""
 
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, PositiveInt
 
@@ -25,6 +25,12 @@ class MosaicParameters(BaseModel):
     """
     If provided, the chunks are grouped in shards of n x n chunks, with n this value,
     to reduce the number of files. If None, the image is not sharded.
+    """
+    min_last_chunk_fill: Annotated[float, Field(ge=0, le=1)] = 0.75
+    """
+    Minimum fraction of the last chunk covered by images for it to be its own ROI
+    in the `processing_ROI_table`. Below it, the last chunk is merged with its
+    neighbouring chunk.
     """
 
 

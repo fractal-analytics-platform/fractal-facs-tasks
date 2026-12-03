@@ -7,10 +7,17 @@ import flowio
 import numpy as np
 import pytest
 import tifffile
+import zarr
 from ngio import open_ome_zarr_container, open_ome_zarr_plate
 
 from fcf_ome_zarr.constants import FCS_METADATA_FILE
-from fcf_ome_zarr.converters.fcf_bd_converter import _find_fcs_file, fcf_bd_converter
+from fcf_ome_zarr.converters.fcf_bd_converter import (
+    MosaicSource,
+    _find_fcs_file,
+    _write_mosaic,
+    fcf_bd_converter,
+)
+from fcf_ome_zarr.converters.mosaic import ImageShape, MosaicLayout, PixelSize
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
     MosaicParameters,
@@ -235,9 +242,15 @@ def test_converter_writes_roi_tables(
         run_converter(tmp_path, example_bd_dataset.tiff_dir)
     )
 
-    assert set(ome_zarr.list_tables()) == {"FOV_ROI_table", "image_ROI_table"}
+    assert set(ome_zarr.list_tables()) == {
+        "FOV_ROI_table",
+        "image_ROI_table",
+        "processing_ROI_table",
+    }
     assert len(ome_zarr.get_roi_table("FOV_ROI_table").rois()) == 4
     assert len(ome_zarr.get_roi_table("image_ROI_table").rois()) == 1
+    # EXAMPLE_MOSAIC has one image per chunk
+    assert len(ome_zarr.get_roi_table("processing_ROI_table").rois()) == 4
 
 
 def test_converter_writes_channel_metadata(
@@ -290,6 +303,28 @@ def test_single_channel_tiffs_raise(tmp_path: Path, make_tiff: Callable[..., Pat
 
     with pytest.raises(ValueError, match="only contains one channel"):
         run_converter(tmp_path, tiff_dir)
+
+
+def test_image_with_unexpected_shape_raises():
+    layout = MosaicLayout(
+        shapes=[ImageShape(y=10, x=10)],
+        pixel_size=PixelSize(y=1.0, x=1.0),
+        channel_labels=("a",),
+        parameters=MosaicParameters(target_chunk_size=10),
+    )
+    # The image read is shorter than the shape recorded in the layout
+    source = MosaicSource(
+        name="mosaic", layout=layout, read_image=lambda i: np.zeros((1, 9, 10))
+    )
+
+    with pytest.raises(ValueError, match="expected"):
+        _write_mosaic(
+            zarr.zeros((1, 10, 10)),
+            source,
+            block_size=layout.chunk,
+            add_z_singleton=False,
+            convert_to_uint16=False,
+        )
 
 
 def test_zarr_name_from_folder_with_spaces(

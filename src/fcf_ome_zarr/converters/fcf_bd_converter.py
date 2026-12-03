@@ -26,6 +26,7 @@ from fcf_ome_zarr.constants import (
     FOV_ROI_TABLE,
     IMAGE_ROI_TABLE,
     NGFF_VERSION,
+    PROCESSING_ROI_TABLE,
     TABLE_BACKEND,
     UINT16_MAX_INTENSITY,
 )
@@ -63,8 +64,10 @@ def fcf_bd_converter(
     directly from the raw waveforms of a `.cvw` file.
 
     The images are placed in the mosaic following the chosen layout, and each is
-    recorded as a ROI in the "FOV_ROI_table". If an FCS file is given, its raw
-    event data is saved as the "fcs_events" feature table.
+    recorded as a ROI in the "FOV_ROI_table". The "processing_ROI_table" splits
+    the mosaic into blocks of whole images, to run downstream tasks block by block.
+    If an FCS file is given, its raw event data is saved as the "fcs_events"
+    feature table.
 
     Args:
         zarr_dir: path of the directory where the new OME-Zarrs will be
@@ -161,6 +164,12 @@ def fcf_bd_converter(
     roi_table = RoiTable(rois=rois)
     ome_zarr_container.add_table(
         FOV_ROI_TABLE, roi_table, overwrite=overwrite, backend=TABLE_BACKEND
+    )
+    ome_zarr_container.add_table(
+        PROCESSING_ROI_TABLE,
+        RoiTable(rois=layout.get_processing_rois()),
+        overwrite=overwrite,
+        backend=TABLE_BACKEND,
     )
 
     # Genereate a ROI table that covers the full image

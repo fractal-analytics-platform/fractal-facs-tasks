@@ -135,10 +135,63 @@ def test_column_packs_columns_then_chunks():
     )
 
     assert layout.chunk == (25, 20)
-    # Image 2 starts a column, image 3 a chunk, image 4 fills its column exactly.
-    # The 2 chunks are stacked in a single grid column.
-    assert layout.origins == ((0, 0), (10, 0), (0, 10), (25, 0), (45, 0), (25, 10))
-    assert layout.size == (50, 20)
+    # Image 2 starts a column, image 3 a chunk, image 4 fills its column exactly
+    assert layout.origins == ((0, 0), (10, 0), (0, 10), (0, 20), (20, 20), (0, 30))
+    # Edge case of 2 chunks: side by side, so the last one has a left neighbour
+    assert layout.size == (25, 40)
+
+
+def test_row_two_chunks_are_stacked():
+    # Edge case of 2 chunks: stacked, so the last one has a neighbour above
+    layout = make_layout([(10, 10)] * 2, layout="row", target_chunk_size=1)
+
+    assert layout.origins == ((0, 0), (10, 0))
+    assert layout.size == (20, 10)
+
+
+def processing_boxes(layout: MosaicLayout) -> list[tuple[int, int, int, int]]:
+    """(y0, x0, y1, x1) pixel box of each processing ROI, for a pixel size of 1"""
+    boxes = []
+    for roi in layout.get_processing_rois():
+        s = {s.axis_name: s for s in roi.slices}
+        y0, x0 = int(s["y"].start), int(s["x"].start)
+        boxes.append((y0, x0, y0 + int(s["y"].length), x0 + int(s["x"].length)))
+    return boxes
+
+
+@pytest.mark.parametrize(
+    "layout, min_fill, boxes",
+    [
+        # 3 chunks of 20 x 20 px; the last one holds 1 of 4 images (fill 0.25).
+        # Merged with the chunk on its left, or cropped to its image.
+        ("column", 0.75, [(0, 0, 20, 30), (20, 0, 40, 20)]),
+        ("column", 0.2, [(0, 0, 20, 20), (20, 0, 40, 20), (0, 20, 10, 30)]),
+        # Same with the row layout, merged with the chunk above
+        ("row", 0.75, [(0, 0, 30, 20), (0, 20, 20, 40)]),
+        ("row", 0.2, [(0, 0, 20, 20), (0, 20, 20, 40), (20, 0, 30, 10)]),
+    ],
+)
+def test_processing_rois_merge_sparse_last_chunk(
+    layout: str, min_fill: float, boxes: list[tuple[int, int, int, int]]
+):
+    mosaic = make_layout(
+        [(10, 10)] * 9,
+        layout=layout,
+        target_chunk_size=20,
+        min_last_chunk_fill=min_fill,
+    )
+
+    assert processing_boxes(mosaic) == boxes
+    assert [roi.name for roi in mosaic.get_processing_rois()] == [
+        str(i) for i in range(len(boxes))
+    ]
+
+
+@pytest.mark.parametrize("layout", ["column", "row"])
+def test_single_chunk_is_cropped_to_its_images(layout: str):
+    mosaic = make_layout([(10, 10)], layout=layout, target_chunk_size=20)
+
+    assert processing_boxes(mosaic) == [(0, 0, 10, 10)]
 
 
 @pytest.mark.parametrize(
