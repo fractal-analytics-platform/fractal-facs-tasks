@@ -8,7 +8,12 @@ from ngio import OmeZarrContainer, open_ome_zarr_container
 from ngio.tables import FeatureTable
 from pydantic import validate_call
 
-from fcf_ome_zarr.constants import EVENT_INDEX_KEY, FOV_ROI_TABLE, TABLE_BACKEND
+from fcf_ome_zarr.constants import (
+    EVENT_INDEX_KEY,
+    FOV_ROI_TABLE,
+    PROCESSING_ROI_TABLE,
+    TABLE_BACKEND,
+)
 
 logger = logging.getLogger("label_to_event_task")
 
@@ -70,22 +75,38 @@ def label_to_event_task(
     label_ngio = ome_zarr.get_label(label_name)
     logger.info(f"{label_ngio=}")
     fov_rois = ome_zarr.get_generic_roi_table(name=FOV_ROI_TABLE).rois()
+    blocks = ome_zarr.get_generic_roi_table(name=PROCESSING_ROI_TABLE).rois()
+    pixel_size = label_ngio.pixel_size
 
     labels: list[int] = []
     event_indices: list[int] = []
-    n_pixels_in_fovs = 0
-    for fov_roi in fov_rois:
-        fov_label = label_ngio.get_roi_as_numpy(fov_roi)
-        fov_labels = np.unique(fov_label[fov_label > 0]).tolist()
-        labels.extend(fov_labels)
-        # FOV names are the FCS event index
-        event_indices.extend([int(fov_roi.get_name())] * len(fov_labels))
-        n_pixels_in_fovs += int(np.count_nonzero(fov_label))
+    n_pixels = n_pixels_in_fovs = 0
+    for block in blocks:
+        block_label = label_ngio.get_roi_as_numpy(block)
+        n_pixels += int(np.count_nonzero(block_label))
+        block_px = block.to_slicing_dict(pixel_size)
+        # Blocks hold whole FOVs, so each FOV overlapping a block lies inside it
+        for fov_roi in fov_rois:
+            if fov_roi.intersection(block) is None:
+                continue
+            fov_px = fov_roi.to_slicing_dict(pixel_size)
+            y, x = (
+                slice(
+                    round(fov_px[a].start - block_px[a].start),
+                    round(fov_px[a].stop - block_px[a].start),
+                )
+                for a in "yx"
+            )
+            fov_label = block_label[..., y, x]
+            fov_labels = np.unique(fov_label[fov_label > 0]).tolist()
+            labels.extend(fov_labels)
+            # FOV names are the FCS event index
+            event_indices.extend([int(fov_roi.get_name())] * len(fov_labels))
+            n_pixels_in_fovs += int(np.count_nonzero(fov_label))
 
     # FOVs don't overlap, so these two checks ensure each label lies in one FOV
     if len(labels) != len(set(labels)):
         raise ValueError(f"Some labels of {label_name} are found in more than one FOV.")
-    n_pixels = int(label_ngio.get_as_dask().astype(bool).sum().compute())
     if n_pixels != n_pixels_in_fovs:
         raise ValueError(
             f"{n_pixels - n_pixels_in_fovs} labeled pixels of {label_name} "

@@ -9,6 +9,8 @@ TABLE_BACKEND: Final = "parquet"
 # One ROI per TIFF; each FOV holds a single FCS event
 FOV_ROI_TABLE: Final = "FOV_ROI_table"
 IMAGE_ROI_TABLE: Final = "image_ROI_table"
+# Blocks of whole FOVs, to run downstream tasks block by block
+PROCESSING_ROI_TABLE: Final = "processing_ROI_table"
 FCS_EVENTS_TABLE: Final = "fcs_events"
 
 # JSON file written next to the image zarr.json, holding the FCS TEXT keywords

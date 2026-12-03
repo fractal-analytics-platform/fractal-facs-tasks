@@ -12,7 +12,7 @@ from ngio.transforms import ZoomTransform
 from pydantic import validate_call
 from skimage import measure
 
-from fcf_ome_zarr.constants import TABLE_BACKEND
+from fcf_ome_zarr.constants import PROCESSING_ROI_TABLE, TABLE_BACKEND
 
 logger = logging.getLogger("region_props_features_task")
 
@@ -240,11 +240,10 @@ def region_props_features_task(
     # but return 2D images otherwise
     iterator = iterator.by_zyx(strict=False)
 
-    # Process the image one shard (or chunk, if not sharded) at a time, to keep
-    # memory bounded. Chunks and shards hold whole FOVs and each label lies
-    # within a single FOV, so no object is split between two blocks
-    block = dict(zip(image.axes, image.write_granularity, strict=True))
-    iterator = iterator.by_grid(size_y=block["y"], size_x=block["x"])
+    # Process the image one block of the processing ROI table at a time, to keep
+    # memory bounded. Blocks hold whole FOVs and each label lies within a single
+    # FOV, so no object is split between two blocks
+    iterator = iterator.product(ome_zarr.get_roi_table(PROCESSING_ROI_TABLE))
     #
     # Core processing loop
     #

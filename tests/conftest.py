@@ -8,7 +8,10 @@ import pytest
 import tifffile
 
 from fcf_ome_zarr.converters.fcf_bd_converter import fcf_bd_converter
-from fcf_ome_zarr.converters.utils import AdvancedBDConverterParameters
+from fcf_ome_zarr.converters.utils import (
+    AdvancedBDConverterParameters,
+    MosaicParameters,
+)
 
 BD_S8_DIR = Path(__file__).parent / "example_data" / "BD_S8"
 BD_A8_DIR = Path(__file__).parent / "example_data" / "BD_A8"
@@ -18,6 +21,9 @@ BD_A8_DIR = Path(__file__).parent / "example_data" / "BD_A8"
 BD_S8_TIFF_DIR = BD_S8_DIR / "Demo_data_S8_img_extractor"
 BD_S8_FCS_PATH = BD_S8_DIR / "Demo recording_10000.fcs"
 
+# One tile per chunk, so the 4 example images form a 2 x 2 tile mosaic
+EXAMPLE_MOSAIC = MosaicParameters(layout="row", target_chunk_size=1)
+
 
 @dataclass(frozen=True)
 class ExampleBDDataset:
@@ -25,7 +31,7 @@ class ExampleBDDataset:
 
     tiff_dir: Path
     fcs_path: Path
-    # (y, x) size of the 2 x 2 mosaic, set by the largest TIFF
+    # (y, x) size of the 2 x 2 mosaic with EXAMPLE_MOSAIC, set by the largest TIFF
     mosaic_size: tuple[int, int]
     # Raw values of event 1 in the full FCS export
     fcs_event_1: dict[str, float]
@@ -80,20 +86,20 @@ def convert_bd_s8(tmp_path: Path) -> Callable[..., str]:
     """Factory converting the S8 example TIFFs without a plate.
 
     Keyword arguments other than `fcs_file_path` and `zarr_name` are advanced
-    parameters. Returns the zarr url.
+    parameters (e.g. `mosaic`, `output`). `EXAMPLE_MOSAIC` is used unless
+    `mosaic` is given. Returns the zarr url.
     """
 
     def _convert(
         *, fcs_file_path: str | None = None, zarr_name: str | None = None, **advanced
     ) -> str:
+        advanced.setdefault("mosaic", EXAMPLE_MOSAIC)
         result = fcf_bd_converter(
             input_path=str(BD_S8_TIFF_DIR),
             zarr_dir=str(tmp_path),
             fcs_file_path=fcs_file_path,
             zarr_name=zarr_name,
-            advanced_parameters=AdvancedBDConverterParameters(
-                fake_a_plate=False, **advanced
-            ),
+            advanced_parameters=AdvancedBDConverterParameters(**advanced),
         )
         assert result is not None
         return result["image_list_updates"][0]["zarr_url"]

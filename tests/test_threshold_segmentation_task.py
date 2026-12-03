@@ -7,6 +7,7 @@ from ngio import open_ome_zarr_container
 from ngio.utils import NgioValueError
 from skimage.draw import disk
 
+from fcf_ome_zarr.converters.utils import OutputParameters
 from fcf_ome_zarr.threshold_segmentation_task import (
     DEFAULT_CHANNEL,
     FOV_ROI_TABLE,
@@ -31,7 +32,8 @@ def zarr_url(
 ):
     """OME-Zarr produced by the BD converter from the example data."""
     return convert_bd_s8(
-        fcs_file_path=str(bd_s8_fcs_path), add_z_singleton=request.param
+        fcs_file_path=str(bd_s8_fcs_path),
+        output=OutputParameters(add_z_singleton=request.param),
     )
 
 

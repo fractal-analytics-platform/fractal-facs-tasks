@@ -1,8 +1,8 @@
 """Converter for the BD S8 and A8 cell sorter imaging data at UZH FCF"""
 
-import itertools
 import json
 import logging
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +13,6 @@ import ngio
 import numpy as np
 import polars as pl
 import tifffile
-from ngio import Roi
 from ngio.tables import FeatureTable, RoiTable
 from ngio.tables.v1._feature_table import FeatureTableMeta
 from pydantic import Field, validate_call
@@ -27,11 +26,20 @@ from fcf_ome_zarr.constants import (
     FOV_ROI_TABLE,
     IMAGE_ROI_TABLE,
     NGFF_VERSION,
+    PROCESSING_ROI_TABLE,
     TABLE_BACKEND,
     UINT16_MAX_INTENSITY,
 )
-from fcf_ome_zarr.converters.mosaic import MosaicLayout, PixelSize, TileSize
-from fcf_ome_zarr.converters.utils import AdvancedBDConverterParameters, Shards
+from fcf_ome_zarr.converters.mosaic import (
+    ImageShape,
+    MosaicLayout,
+    PixelSize,
+    read_tiff_metadata,
+)
+from fcf_ome_zarr.converters.utils import (
+    AdvancedBDConverterParameters,
+    MosaicParameters,
+)
 from fcf_ome_zarr.readers.cvw import IMAGE_WIDTH, CvwFile
 from fcf_ome_zarr.utils import sanitize_string
 
@@ -55,9 +63,11 @@ def fcf_bd_converter(
     The images are read either from a folder of TIFF files, or reconstructed
     directly from the raw waveforms of a `.cvw` file.
 
-    Each image is placed in its own tile of the mosaic and recorded as a ROI in
-    the "FOV_ROI_table". If an FCS file is given, its raw event data is saved as
-    the "fcs_events" feature table.
+    The images are placed in the mosaic following the chosen layout, and each is
+    recorded as a ROI in the "FOV_ROI_table". The "processing_ROI_table" splits
+    the mosaic into blocks of whole images, to run downstream tasks block by block.
+    If an FCS file is given, its raw event data is saved as the "fcs_events"
+    feature table.
 
     Args:
         zarr_dir: path of the directory where the new OME-Zarrs will be
@@ -78,16 +88,19 @@ def fcf_bd_converter(
             Defaults to True.
         advanced_parameters: Advanced processing and storage parameters.
     """
-    fake_a_plate = advanced_parameters.fake_a_plate
-    add_z_singleton = advanced_parameters.add_z_singleton
-    convert_to_uint16 = advanced_parameters.convert_to_uint16
-    storage = advanced_parameters.storage
+    fake_a_plate = advanced_parameters.output.fake_a_plate
+    add_z_singleton = advanced_parameters.output.add_z_singleton
+    dtype = advanced_parameters.output.dtype
 
     logging.info(f"Processing {input_path=}")
     fcs_path = _find_fcs_file(
         Path(input_path), fcs_file_path, advanced_parameters.strict_mode
     )
-    source = _open_source(Path(input_path), advanced_parameters.convert_first_n_events)
+    source = _open_source(
+        Path(input_path),
+        advanced_parameters.convert_first_n_events,
+        advanced_parameters.mosaic,
+    )
     layout = source.layout
 
     if zarr_name is None:
@@ -111,21 +124,13 @@ def fcf_bd_converter(
         zarr_url = Path(f"{zarr_dir}/{mosaic_url}")
 
     logging.info(
-        f"Grid layout: {layout.n_rows} rows x {layout.n_cols} cols = "
-        f"{layout.n_rows * layout.n_cols} slots"
+        f"Mosaic of {layout.n_images} images: {layout.size.y} y x {layout.size.x} x"
     )
-    logging.info(f"Total image size: {layout.size.y} y x {layout.size.x} x")
 
-    # Chunks and shards hold all channels and a whole number of tiles
-    if isinstance(storage, Shards):
-        chunks_yx: tuple[int, int] = layout.tile
-        shards_yx = layout.closest_tile_multiple(storage.target_shard_size)
-    else:
-        chunks_yx = layout.closest_tile_multiple(storage.target_chunk_size)
-        shards_yx = None
+    # Chunks and shards hold a single channel
     z_dims = (1,) if add_z_singleton else ()
-    chunks = (layout.n_channels, *z_dims, *chunks_yx)
-    shards = (layout.n_channels, *z_dims, *shards_yx) if shards_yx else None
+    chunks = (1, *z_dims, *layout.chunk)
+    shards = (1, *z_dims, *layout.shard) if layout.shard else None
     logging.info(f"Chunks: {chunks}, shards: {shards}")
 
     # Create OME-Zarr
@@ -133,13 +138,11 @@ def fcf_bd_converter(
     store = LocalStore(zarr_url)
     ome_zarr_container = ngio.create_empty_ome_zarr(
         store,
-        shape=(layout.n_channels, 1, *layout.size)
-        if add_z_singleton
-        else (layout.n_channels, *layout.size),
+        shape=(layout.n_channels, *z_dims, *layout.size),
         axes_names=["c", "z", "y", "x"] if add_z_singleton else ["c", "y", "x"],
         pixelsize=layout.pixel_size,
         channels_meta=list(layout.channel_labels),
-        dtype="uint16" if convert_to_uint16 else "float32",
+        dtype=dtype,
         chunks=chunks,
         shards=shards,
         overwrite=overwrite,
@@ -148,18 +151,25 @@ def fcf_bd_converter(
     ngio_image = ome_zarr_container.get_image()
 
     # Write whole chunks (or shards) at once, so each is written only once
-    rois = _write_mosaic(
+    _write_mosaic(
         zarr_array=ngio_image.zarr_array,
         source=source,
-        block_size=shards_yx or chunks_yx,
+        block_size=layout.shard or layout.chunk,
         add_z_singleton=add_z_singleton,
-        convert_to_uint16=convert_to_uint16,
+        convert_to_uint16=dtype == "uint16",
     )
 
     # --- Create ROI table ---
+    rois = [layout.get_roi(i) for i in range(layout.n_images)]
     roi_table = RoiTable(rois=rois)
     ome_zarr_container.add_table(
         FOV_ROI_TABLE, roi_table, overwrite=overwrite, backend=TABLE_BACKEND
+    )
+    ome_zarr_container.add_table(
+        PROCESSING_ROI_TABLE,
+        RoiTable(rois=layout.get_processing_rois()),
+        overwrite=overwrite,
+        backend=TABLE_BACKEND,
     )
 
     # Genereate a ROI table that covers the full image
@@ -222,12 +232,12 @@ def float_to_uint16(img: np.ndarray) -> np.ndarray:
 
 @dataclass(frozen=True)
 class MosaicSource:
-    """Images to place in the mosaic, one per tile.
+    """Images to place in the mosaic.
 
     Attributes:
         name: Default name of the output OME-Zarr, before sanitizing.
-        layout: Mosaic layout, with one tile per image.
-        read_image: Returns the (c, y, x) float32 image of tile `i`.
+        layout: Mosaic layout, with the position of each image.
+        read_image: Returns the (c, y, x) float32 image `i`.
     """
 
     name: str
@@ -236,25 +246,27 @@ class MosaicSource:
 
 
 def _open_source(
-    input_path: Path, convert_first_n_events: Optional[int]
+    input_path: Path,
+    convert_first_n_events: Optional[int],
+    mosaic: MosaicParameters,
 ) -> MosaicSource:
     """Pick the TIFF folder or the `.cvw` route, depending on the input path.
 
     If `convert_first_n_events` is given, only the first N events are used.
     """
     if input_path.is_dir():
-        return _open_tiff_folder(input_path, convert_first_n_events)
+        return _open_tiff_folder(input_path, convert_first_n_events, mosaic)
     if input_path.suffix == ".cvw" and input_path.is_file():
-        return _open_cvw_file(input_path, convert_first_n_events)
+        return _open_cvw_file(input_path, convert_first_n_events, mosaic)
     raise ValueError(
         f"Input path {input_path} is neither a folder of TIFF files nor a .cvw file"
     )
 
 
 def _open_tiff_folder(
-    tiff_folder: Path, convert_first_n_events: Optional[int]
+    tiff_folder: Path, convert_first_n_events: Optional[int], mosaic: MosaicParameters
 ) -> MosaicSource:
-    """Images from a folder of TIFF files, one tile per file in sorted order.
+    """Images from a folder of TIFF files, one image per file in sorted order.
 
     TIFF images are in subdirs containing up to 10000 images each, but their ID is
     unique across the whole folder.
@@ -269,26 +281,29 @@ def _open_tiff_folder(
             raise ValueError(f"TIFF image {tif_paths[i]} only contains one channel")
         return img
 
-    return MosaicSource(
-        name=tiff_folder.name,
-        layout=MosaicLayout.from_paths(tif_paths),
-        read_image=read_image,
+    metadata = read_tiff_metadata(tif_paths)
+    layout = MosaicLayout(
+        shapes=metadata.shapes,
+        pixel_size=metadata.pixel_size,
+        channel_labels=metadata.channel_labels,
+        parameters=mosaic,
     )
+    return MosaicSource(name=tiff_folder.name, layout=layout, read_image=read_image)
 
 
 def _open_cvw_file(
-    cvw_path: Path, convert_first_n_events: Optional[int]
+    cvw_path: Path, convert_first_n_events: Optional[int], mosaic: MosaicParameters
 ) -> MosaicSource:
-    """Images reconstructed from a `.cvw` file, one tile per event."""
+    """Images reconstructed from a `.cvw` file, one image per event."""
     cvw = CvwFile(cvw_path)
     # Image sizes come from the file index, without reconstructing any image
     n_rows = cvw.n_rows[:convert_first_n_events]
     pixel_size_y, pixel_size_x = cvw.pixel_size
     layout = MosaicLayout(
-        tile=TileSize(y=int(n_rows.max()), x=IMAGE_WIDTH),
+        shapes=[ImageShape(y=int(n), x=IMAGE_WIDTH) for n in n_rows],
         pixel_size=PixelSize(y=pixel_size_y, x=pixel_size_x),
-        n_tiles=len(n_rows),
         channel_labels=tuple(sanitize_string(name) for name in cvw.channel_names),
+        parameters=mosaic,
     )
     return MosaicSource(name=cvw_path.stem, layout=layout, read_image=cvw.read_image)
 
@@ -299,55 +314,50 @@ def _write_mosaic(
     block_size: tuple[int, int],
     add_z_singleton: bool,
     convert_to_uint16: bool,
-) -> list[Roi]:
-    """Fill the mosaic block by block and return one ROI per tile, in tile order.
+) -> None:
+    """Fill the mosaic block by block, with the images placed as in the layout.
 
-    Each block of whole tiles is assembled in memory, zero-padded, and written
-    with a single assignment, so each chunk (or shard) is written only once.
+    Each block holds only whole images. It is assembled in memory for all
+    channels, zero-padded, and written with a single assignment, so each chunk
+    (or shard) is written only once. Blocks without images are not written, and
+    read as zeros.
 
     Args:
         zarr_array: Mosaic array, (c, y, x) or (c, z, y, x) with a singleton z.
-        source: Images to place in the mosaic.
-        block_size: (y, x) block size in pixels, a whole number of tiles.
+        source: Images to place in the mosaic, with their layout.
+        block_size: (y, x) block size in pixels, a whole number of chunks.
         add_z_singleton: Whether the array has a singleton z axis.
         convert_to_uint16: Whether to convert each block with `float_to_uint16`
             before writing it.
     """
     layout = source.layout
-    tile = layout.tile
-    block_rows, block_cols = block_size[0] // tile.y, block_size[1] // tile.x
-    rois: dict[int, Roi] = {}
-    for row0, col0 in itertools.product(
-        range(0, layout.n_rows, block_rows), range(0, layout.n_cols, block_cols)
-    ):
-        rows = range(row0, min(row0 + block_rows, layout.n_rows))
-        cols = range(col0, min(col0 + block_cols, layout.n_cols))
+    block_y, block_x = block_size
+    images_by_block: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for i, (y0, x0) in enumerate(layout.origins):
+        images_by_block[y0 // block_y, x0 // block_x].append(i)
+
+    for (row, col), images in images_by_block.items():
+        ys = slice(row * block_y, min((row + 1) * block_y, layout.size.y))
+        xs = slice(col * block_x, min((col + 1) * block_x, layout.size.x))
         block = np.zeros(
-            (layout.n_channels, len(rows) * tile.y, len(cols) * tile.x),
+            (layout.n_channels, ys.stop - ys.start, xs.stop - xs.start),
             dtype=np.float32,
         )
-        for row, col in itertools.product(rows, cols):
-            i = row * layout.n_cols + col
-            if i >= layout.n_tiles:
-                continue
+        for i in images:
             img = source.read_image(i)
-            y0, x0 = (row - row0) * tile.y, (col - col0) * tile.x
+            if img.shape[1:] != layout.shapes[i]:
+                raise ValueError(
+                    f"Image {i} has shape {img.shape[1:]}, expected {layout.shapes[i]}"
+                )
+            y0, x0 = layout.origins[i][0] - ys.start, layout.origins[i][1] - xs.start
             block[:, y0 : y0 + img.shape[1], x0 : x0 + img.shape[2]] = img
-            roi_slices = layout.get_roi_slices(
-                row=row, col=col, img_shape=img.shape[-2:]
-            )
-            rois[i] = Roi(name=str(i), slices=roi_slices, space="world")
 
-        ys = slice(row0 * tile.y, row0 * tile.y + block.shape[1])
-        xs = slice(col0 * tile.x, col0 * tile.x + block.shape[2])
         if convert_to_uint16:
             block = float_to_uint16(block)
         if add_z_singleton:
             zarr_array[:, 0, ys, xs] = block
         else:
             zarr_array[:, ys, xs] = block
-
-    return [rois[i] for i in sorted(rois)]
 
 
 def read_fcs_events(fcs_path: Path) -> FeatureTable:
