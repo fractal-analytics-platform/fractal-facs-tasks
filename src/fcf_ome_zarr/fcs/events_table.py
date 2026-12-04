@@ -2,14 +2,14 @@
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Self, cast
 
 import flowio
 import numpy as np
 import polars as pl
 from ngio.tables.backends import TableBackend, TabularData
 from ngio.tables.v1 import FeatureTableMeta, FeatureTableV1
-from ngio.utils import NgioValueError, ZarrGroupHandler
+from ngio.utils import ZarrGroupHandler
 from pydantic import Field
 
 from fcf_ome_zarr.constants import EVENT_INDEX_KEY
@@ -88,6 +88,4 @@ class FcsEventsTable(FeatureTableV1):
     @property
     def meta(self) -> FcsEventsMeta:
         """Return the metadata of the table."""
-        if not isinstance(self._meta, FcsEventsMeta):
-            raise NgioValueError("The table metadata is not of type FcsEventsMeta.")
-        return self._meta
+        return cast("FcsEventsMeta", self._meta)
