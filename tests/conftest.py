@@ -1,6 +1,7 @@
 import shutil
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,7 @@ from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
     MosaicParameters,
 )
+from fcf_ome_zarr.fcs import BdRecordingMeta
 
 BD_S8_DIR = Path(__file__).parent / "example_data" / "BD_S8"
 BD_A8_DIR = Path(__file__).parent / "example_data" / "BD_A8"
@@ -35,6 +37,8 @@ class ExampleBDDataset:
     mosaic_size: tuple[int, int]
     # Raw values of event 1 in the full FCS export
     fcs_event_1: dict[str, float]
+    # BD metadata of the FCS file
+    recording: BdRecordingMeta
 
 
 EXAMPLE_BD_DATASETS = {
@@ -48,6 +52,13 @@ EXAMPLE_BD_DATASETS = {
             "SpectralEventWidth": 4675,
             "Time": 0.41319016,
         },
+        recording=BdRecordingMeta(
+            instrument="FACSDiscover S8",
+            chorus_version="5.4.0.0",
+            schema_version="1.6.0.0",
+            start_time=datetime(2025, 9, 5, 8, 44, 19, tzinfo=UTC),
+            imaging_stains={"Imaging_BP_534_46_LP_505": "SYBR24*"},
+        ),
     ),
     # TIFFs from the FlowJo plugin: one 2D (y, x) series per page
     "BD_A8": ExampleBDDataset(
@@ -59,6 +70,19 @@ EXAMPLE_BD_DATASETS = {
             "SpectralEventWidth": 5684,
             "Time": 4.32101488,
         },
+        recording=BdRecordingMeta(
+            instrument="FACSDiscover A8",
+            chorus_version="6.5.0",
+            schema_version="1.28.1.0",
+            start_time=datetime(2026, 8, 11, 13, 13, 15, tzinfo=UTC),
+            plate_id="Plate_001",
+            well_id="B01",
+            imaging_stains={
+                "Imaging_BP_534_46_LP_505": "FITC",
+                "Imaging_BP_598_60_LP_570": "pHrodo red*",
+                "Imaging_BP_788_225_LP_675": "DRAQ5 blue*",
+            },
+        ),
     ),
 }
 

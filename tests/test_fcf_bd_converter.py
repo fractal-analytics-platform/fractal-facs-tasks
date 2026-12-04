@@ -20,7 +20,6 @@ from fcf_ome_zarr.converters.fcf_bd_converter import (
     _write_mosaic,
     fcf_bd_converter,
 )
-from fcf_ome_zarr.converters.fcs_events import FcsEventsTable
 from fcf_ome_zarr.converters.mosaic import ImageShape, MosaicLayout, PixelSize
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
@@ -29,6 +28,7 @@ from fcf_ome_zarr.converters.utils import (
     OutputDtype,
     OutputParameters,
 )
+from fcf_ome_zarr.fcs import FcsEventsTable
 from fcf_ome_zarr.histogram import FovHistogram
 from fcf_ome_zarr.utils import sanitize_string
 from tests.conftest import EXAMPLE_MOSAIC, ExampleBDDataset
@@ -469,10 +469,26 @@ def test_converter_writes_fcs_metadata(
         tmp_path, example_bd_dataset.tiff_dir, fcs_file_path=str(fcs_path)
     )
 
-    # All TEXT keywords, unchanged, in the table metadata
+    # BD metadata and all TEXT keywords, unchanged, in the table metadata
     ome_zarr = open_ome_zarr_container(zarr_url)
     table = ome_zarr.get_table_as("fcs_events", FcsEventsTable)
+    assert table.meta.recording == example_bd_dataset.recording
     assert table.meta.fcs_text == flowio.FlowData(fcs_path, only_text=True).text
+
+
+def test_converter_without_bd_fcs_metadata_raises(
+    tmp_path: Path, example_bd_dataset: ExampleBDDataset
+):
+    # Same events, with only the keywords written by flowio
+    fcs = flowio.FlowData(example_bd_dataset.fcs_path)
+    fcs_path = tmp_path / "plain.fcs"
+    with open(fcs_path, "wb") as fh:
+        flowio.create_fcs(fh, fcs.as_array(preprocess=False).ravel(), fcs.pnn_labels)
+
+    with pytest.raises(ValueError, match="Not a BD FACSChorus FCS file"):
+        run_converter(
+            tmp_path, example_bd_dataset.tiff_dir, fcs_file_path=str(fcs_path)
+        )
 
 
 def test_converter_without_fcs_warns_and_writes_no_fcs_table(

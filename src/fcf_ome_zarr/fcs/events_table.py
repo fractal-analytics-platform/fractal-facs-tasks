@@ -1,7 +1,8 @@
-"""Events of an FCS file and their TEXT keywords, stored as a feature table."""
+"""Events of an FCS file and their metadata, stored as a feature table."""
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Self
+from typing import Annotated, Self
 
 import flowio
 import numpy as np
@@ -12,25 +13,32 @@ from ngio.utils import NgioValueError, ZarrGroupHandler
 from pydantic import Field
 
 from fcf_ome_zarr.constants import EVENT_INDEX_KEY
+from fcf_ome_zarr.fcs.bd import BdRecordingMeta
+
+# Instrument-specific recording metadata, told apart by `vendor`. Supporting a
+# new instrument means adding its model here, as a union.
+RecordingMeta = Annotated[BdRecordingMeta, Field(discriminator="vendor")]
 
 
 class FcsEventsMeta(FeatureTableMeta):
-    """Feature table metadata, plus the TEXT keywords of the FCS file.
+    """Feature table metadata, plus the metadata of the FCS file.
 
     Attributes:
+        recording: Main metadata of the recording, specific to the instrument.
         fcs_text: All TEXT keywords as read by flowio (lowercase, without the
             leading `$`), with their values as unchanged strings.
     """
 
-    fcs_text: dict[str, str] = Field(default_factory=dict)
+    recording: RecordingMeta
+    fcs_text: dict[str, str]
 
 
 class FcsEventsTable(FeatureTableV1):
     """All events of an FCS file, as a feature table indexed by `event_index`.
 
-    The FCS keywords are in `meta.fcs_text`. Read the table with
-    `ome_zarr.get_table_as(FCS_EVENTS_TABLE, FcsEventsTable)` to access them;
-    other readers see a plain feature table.
+    The FCS metadata is in `meta.recording` and `meta.fcs_text`. Read the
+    table with `ome_zarr.get_table_as(FCS_EVENTS_TABLE, FcsEventsTable)` to
+    access it; other readers see a plain feature table.
     """
 
     def __init__(
@@ -40,8 +48,15 @@ class FcsEventsTable(FeatureTableV1):
         super().__init__(table_data, meta=meta)
 
     @classmethod
-    def from_fcs(cls, fcs_path: Path) -> Self:
-        """Read all events and TEXT keywords of an FCS file.
+    def from_fcs(
+        cls,
+        fcs_path: Path,
+        read_recording: Callable[[dict[str, str]], RecordingMeta],
+    ) -> Self:
+        """Read all events and the metadata of an FCS file.
+
+        `read_recording` builds the recording metadata of the instrument from the
+        TEXT keywords, e.g. `BdRecordingMeta.from_fcs_text`.
 
         Columns are the raw ($PnN) parameter names, unchanged. Values are read
         as float32, even for parameters stored as integers. The `event_index` is
@@ -51,7 +66,11 @@ class FcsEventsTable(FeatureTableV1):
         events = fcs.as_array(preprocess=False).astype(np.float32)
         data = pl.DataFrame(events, schema=fcs.pnn_labels, orient="row")
         data = data.with_columns(pl.Series(EVENT_INDEX_KEY, np.arange(len(data))))
-        meta = FcsEventsMeta(index_key=EVENT_INDEX_KEY, fcs_text=fcs.text)
+        meta = FcsEventsMeta(
+            index_key=EVENT_INDEX_KEY,
+            recording=read_recording(fcs.text),
+            fcs_text=fcs.text,
+        )
         return cls(data, meta=meta)
 
     @classmethod

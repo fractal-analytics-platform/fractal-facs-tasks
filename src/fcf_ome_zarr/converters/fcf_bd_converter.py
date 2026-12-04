@@ -25,7 +25,6 @@ from fcf_ome_zarr.constants import (
     TABLE_BACKEND,
     UINT16_MAX_INTENSITY,
 )
-from fcf_ome_zarr.converters.fcs_events import FcsEventsTable
 from fcf_ome_zarr.converters.mosaic import (
     ImageShape,
     MosaicLayout,
@@ -37,6 +36,7 @@ from fcf_ome_zarr.converters.utils import (
     MosaicParameters,
     OutputDtype,
 )
+from fcf_ome_zarr.fcs import BdRecordingMeta, FcsEventsTable
 from fcf_ome_zarr.histogram import FovHistogram
 from fcf_ome_zarr.readers.cvw import IMAGE_WIDTH, CvwFile
 from fcf_ome_zarr.utils import sanitize_string
@@ -67,7 +67,8 @@ def fcf_bd_converter(
     The "FOV_histogram_table" holds the per-channel histogram of the image pixels,
     without the padding between images.
     If an FCS file is given, its raw event data is saved as the "fcs_events"
-    feature table, with its keywords in the table metadata.
+    feature table, with the main recording metadata and all its keywords in the
+    table metadata.
 
     Args:
         zarr_dir: path of the directory where the new OME-Zarrs will be
@@ -78,8 +79,9 @@ def fcf_bd_converter(
             file.
         fcs_file_path: Path to the FCS file of the same recording. If provided,
             all its events are saved as the "fcs_events" feature table, with
-            its keywords in the table metadata. If None, the task will look for
-            it in the same folder as input_path.
+            its metadata in the table metadata. Must be exported by BD
+            FACSChorus. If None, the task will look for it in the same folder
+            as input_path.
         zarr_name: Name of the output OME-Zarr, without the ".ome.zarr"
             extension. If None, the name of the TIFF folder or of the
             `.cvw` file is used, with special characters replaced by underscores.
@@ -189,7 +191,7 @@ def fcf_bd_converter(
     if fcs_path is not None:
         ome_zarr_container.add_table(
             FCS_EVENTS_TABLE,
-            FcsEventsTable.from_fcs(fcs_path),
+            FcsEventsTable.from_fcs(fcs_path, BdRecordingMeta.from_fcs_text),
             overwrite=overwrite,
             backend=TABLE_BACKEND,
         )

@@ -12,8 +12,8 @@ from fcf_ome_zarr.constants import (
     UINT16_MAX_INTENSITY,
     WINDOW_PERCENTILES,
 )
-from fcf_ome_zarr.converters.fcs_events import FcsEventsTable
 from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
+from fcf_ome_zarr.fcs import FcsEventsTable
 from fcf_ome_zarr.invert_channel_task import (
     BackgroundMode,
     CustomBackground,
