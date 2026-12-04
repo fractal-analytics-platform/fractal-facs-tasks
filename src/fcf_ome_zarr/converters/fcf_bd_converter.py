@@ -201,8 +201,8 @@ def fcf_bd_converter(
         write_fcs_metadata(fcs_path, zarr_url / FCS_METADATA_FILE)
 
     ngio_image.consolidate(mode="auto")
-    # Set contrast limits for viewers
-    ome_zarr_container.set_channel_windows_with_percentiles(percentiles=(0.05, 99.995))
+    # Set contrast limits for viewers, from the FOV pixels only
+    ome_zarr_container.set_channel_windows(starts_ends=histogram.viewer_windows())
 
     return {
         "image_list_updates": [{"zarr_url": str(zarr_url), "attributes": attributes}]

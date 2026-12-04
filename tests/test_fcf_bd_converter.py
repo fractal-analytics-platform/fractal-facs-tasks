@@ -8,9 +8,14 @@ import numpy as np
 import pytest
 import tifffile
 import zarr
-from ngio import open_ome_zarr_container, open_ome_zarr_plate
+from ngio import OmeZarrContainer, open_ome_zarr_container, open_ome_zarr_plate
 
-from fcf_ome_zarr.constants import FCS_METADATA_FILE, UINT16_MAX_INTENSITY
+from fcf_ome_zarr.constants import (
+    FCS_METADATA_FILE,
+    FLOAT_HISTOGRAM_N_BINS,
+    UINT16_MAX_INTENSITY,
+    WINDOW_PERCENTILES,
+)
 from fcf_ome_zarr.converters.fcf_bd_converter import (
     MosaicSource,
     _find_fcs_file,
@@ -92,6 +97,8 @@ def large_tiff_dir(tmp_path: Path, make_tiff: Callable[..., Path]) -> Path:
     return tiff_dir
 
 
+# The all-zero TIFFs give (0, 0) windows; windows are tested on the example data
+@pytest.mark.filterwarnings("ignore:.*is not strictly increasing")
 @pytest.mark.parametrize("layout", ["row", "column"])
 def test_without_sharding_chunks_hold_whole_images(
     tmp_path: Path, large_tiff_dir: Path, layout: str
@@ -110,6 +117,8 @@ def test_without_sharding_chunks_hold_whole_images(
     assert array.shards is None
 
 
+# The all-zero TIFFs give (0, 0) windows; windows are tested on the example data
+@pytest.mark.filterwarnings("ignore:.*is not strictly increasing")
 @pytest.mark.parametrize("layout", ["row", "column"])
 def test_with_sharding_shards_are_n_by_n_chunks(
     tmp_path: Path, large_tiff_dir: Path, layout: str
@@ -255,30 +264,40 @@ def test_converter_writes_roi_tables(
     assert len(ome_zarr.get_roi_table("processing_ROI_table").rois()) == 4
 
 
-@pytest.mark.parametrize("dtype", ["uint16", "float32"])
-def test_histogram_counts_fov_pixels_only(
-    tmp_path: Path, example_bd_dataset: ExampleBDDataset, dtype: str
-):
+def convert_with_padding(
+    tmp_path: Path, tiff_dir: Path, dtype: str
+) -> tuple[OmeZarrContainer, np.ndarray]:
+    """Convert with padding between the FOVs, and return the (c, n) FOV pixels."""
     zarr_url = run_converter(
         tmp_path,
-        example_bd_dataset.tiff_dir,
+        tiff_dir,
         # Chunks taller than two images, so there is padding below each column
         mosaic=MosaicParameters(layout="column", target_chunk_size=150),
         output=OutputParameters(dtype=dtype),
     )
     ome_zarr = open_ome_zarr_container(zarr_url)
     image = ome_zarr.get_image()
-    histogram = ome_zarr.get_table("FOV_histogram_table").dataframe
-    assert list(histogram.columns) == ["bin_start", *image.channel_labels]
-
     rois = ome_zarr.get_roi_table("FOV_ROI_table").rois()
     n_channels = len(image.channel_labels)
     fov_pixels = np.concatenate(
         [image.get_roi_as_numpy(roi).reshape(n_channels, -1) for roi in rois], axis=1
     )
     assert fov_pixels.shape[1] < image.shape[-2] * image.shape[-1]
+    return ome_zarr, fov_pixels
 
-    for c, label in enumerate(image.channel_labels):
+
+@pytest.mark.parametrize("dtype", ["uint16", "float32"])
+def test_histogram_counts_fov_pixels_only(
+    tmp_path: Path, example_bd_dataset: ExampleBDDataset, dtype: str
+):
+    ome_zarr, fov_pixels = convert_with_padding(
+        tmp_path, example_bd_dataset.tiff_dir, dtype
+    )
+    channel_labels = ome_zarr.get_image().channel_labels
+    histogram = ome_zarr.get_table("FOV_histogram_table").dataframe
+    assert list(histogram.columns) == ["bin_start", *channel_labels]
+
+    for c, label in enumerate(channel_labels):
         counts = histogram[label].to_numpy()
         if dtype == "uint16":
             expected = np.bincount(fov_pixels[c], minlength=len(counts))
@@ -289,6 +308,26 @@ def test_histogram_counts_fov_pixels_only(
                 range=(-UINT16_MAX_INTENSITY, UINT16_MAX_INTENSITY),
             )
         np.testing.assert_array_equal(counts, expected)
+
+
+@pytest.mark.parametrize("dtype", ["uint16", "float32"])
+def test_windows_are_percentiles_of_fov_pixels(
+    tmp_path: Path, example_bd_dataset: ExampleBDDataset, dtype: str
+):
+    ome_zarr, fov_pixels = convert_with_padding(
+        tmp_path, example_bd_dataset.tiff_dir, dtype
+    )
+    # Exact for uint16, within one bin below for float32
+    bin_width = (
+        0 if dtype == "uint16" else 2 * UINT16_MAX_INTENSITY / FLOAT_HISTOGRAM_N_BINS
+    )
+
+    channels = ome_zarr.get_image().channels_meta.channels
+    for channel, pixels in zip(channels, fov_pixels, strict=True):
+        window = channel.channel_visualisation
+        start, end = np.percentile(pixels, WINDOW_PERCENTILES, method="inverted_cdf")
+        assert start - bin_width <= window.start <= start
+        assert end - bin_width <= window.end <= end
 
 
 def test_converter_writes_channel_metadata(

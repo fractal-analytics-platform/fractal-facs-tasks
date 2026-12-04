@@ -11,6 +11,7 @@ from fcf_ome_zarr.constants import (
     FLOAT_HISTOGRAM_N_BINS,
     HISTOGRAM_BIN_COLUMN,
     UINT16_MAX_INTENSITY,
+    WINDOW_PERCENTILES,
 )
 
 
@@ -71,6 +72,26 @@ class FovHistogram:
         n_bins = self._counts.shape[1]
         for c, channel in enumerate(indices):
             self._counts[c] += np.bincount(channel.ravel(), minlength=n_bins)
+
+    def percentile(self, channel_label: str, q: float) -> float:
+        """q-th percentile of a channel, as the start of the bin it falls in.
+
+        Exact for uint16, as `np.percentile(..., method="inverted_cdf")`. For
+        float32, at most one bin width below the exact value.
+        """
+        counts = self._counts[self.channel_labels.index(channel_label)]
+        cumulative = np.cumsum(counts)
+        # First bin reaching q% of the pixels, and holding at least one pixel
+        rank = max(q / 100 * cumulative[-1], 1)
+        return float(self.bin_starts[np.searchsorted(cumulative, rank)])
+
+    def viewer_windows(self) -> list[tuple[float, float]]:
+        """Viewer window of each channel, from the `WINDOW_PERCENTILES`."""
+        start, end = WINDOW_PERCENTILES
+        return [
+            (self.percentile(label, start), self.percentile(label, end))
+            for label in self.channel_labels
+        ]
 
     def to_table(self) -> GenericTable:
         """Table with the bin start column and one count column per channel."""
