@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Optional
 
 import flowio
 import ngio
@@ -40,6 +40,7 @@ from fcf_ome_zarr.converters.mosaic import (
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
     MosaicParameters,
+    OutputDtype,
 )
 from fcf_ome_zarr.histogram import FovHistogram
 from fcf_ome_zarr.readers.cvw import IMAGE_WIDTH, CvwFile
@@ -326,7 +327,7 @@ def _write_mosaic(
     source: MosaicSource,
     block_size: tuple[int, int],
     add_z_singleton: bool,
-    dtype: Literal["uint16", "float32"],
+    dtype: OutputDtype,
     histogram: FovHistogram,
 ) -> None:
     """Fill the mosaic block by block, with the images placed as in the layout.

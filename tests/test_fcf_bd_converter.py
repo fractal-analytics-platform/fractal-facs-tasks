@@ -25,7 +25,9 @@ from fcf_ome_zarr.converters.fcf_bd_converter import (
 from fcf_ome_zarr.converters.mosaic import ImageShape, MosaicLayout, PixelSize
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
+    MosaicLayoutType,
     MosaicParameters,
+    OutputDtype,
     OutputParameters,
 )
 from fcf_ome_zarr.histogram import FovHistogram
@@ -101,7 +103,7 @@ def large_tiff_dir(tmp_path: Path, make_tiff: Callable[..., Path]) -> Path:
 @pytest.mark.filterwarnings("ignore:.*is not strictly increasing")
 @pytest.mark.parametrize("layout", ["row", "column"])
 def test_without_sharding_chunks_hold_whole_images(
-    tmp_path: Path, large_tiff_dir: Path, layout: str
+    tmp_path: Path, large_tiff_dir: Path, layout: MosaicLayoutType
 ):
     zarr_url = run_converter(
         tmp_path,
@@ -121,7 +123,7 @@ def test_without_sharding_chunks_hold_whole_images(
 @pytest.mark.filterwarnings("ignore:.*is not strictly increasing")
 @pytest.mark.parametrize("layout", ["row", "column"])
 def test_with_sharding_shards_are_n_by_n_chunks(
-    tmp_path: Path, large_tiff_dir: Path, layout: str
+    tmp_path: Path, large_tiff_dir: Path, layout: MosaicLayoutType
 ):
     zarr_url = run_converter(
         tmp_path,
@@ -265,7 +267,7 @@ def test_converter_writes_roi_tables(
 
 
 def convert_with_padding(
-    tmp_path: Path, tiff_dir: Path, dtype: str
+    tmp_path: Path, tiff_dir: Path, dtype: OutputDtype
 ) -> tuple[OmeZarrContainer, np.ndarray]:
     """Convert with padding between the FOVs, and return the (c, n) FOV pixels."""
     zarr_url = run_converter(
@@ -288,7 +290,9 @@ def convert_with_padding(
 
 @pytest.mark.parametrize("dtype", ["uint16", "float32"])
 def test_histogram_counts_fov_pixels_only(
-    tmp_path: Path, example_bd_dataset: ExampleBDDataset, dtype: str
+    tmp_path: Path,
+    example_bd_dataset: ExampleBDDataset,
+    dtype: OutputDtype,
 ):
     ome_zarr, fov_pixels = convert_with_padding(
         tmp_path, example_bd_dataset.tiff_dir, dtype
@@ -312,7 +316,9 @@ def test_histogram_counts_fov_pixels_only(
 
 @pytest.mark.parametrize("dtype", ["uint16", "float32"])
 def test_windows_are_percentiles_of_fov_pixels(
-    tmp_path: Path, example_bd_dataset: ExampleBDDataset, dtype: str
+    tmp_path: Path,
+    example_bd_dataset: ExampleBDDataset,
+    dtype: OutputDtype,
 ):
     ome_zarr, fov_pixels = convert_with_padding(
         tmp_path, example_bd_dataset.tiff_dir, dtype

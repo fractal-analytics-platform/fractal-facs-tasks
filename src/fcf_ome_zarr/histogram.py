@@ -1,7 +1,6 @@
 """Per-channel histogram of the FOV pixels, stored as a table."""
 
 from collections.abc import Sequence
-from typing import Literal
 
 import numpy as np
 import polars as pl
@@ -13,6 +12,7 @@ from fcf_ome_zarr.constants import (
     UINT16_MAX_INTENSITY,
     WINDOW_PERCENTILES,
 )
+from fcf_ome_zarr.converters.utils import OutputDtype
 
 
 class FovHistogram:
@@ -29,9 +29,7 @@ class FovHistogram:
         bin_starts: Start value of each bin, in the image dtype.
     """
 
-    def __init__(
-        self, channel_labels: Sequence[str], dtype: Literal["uint16", "float32"]
-    ) -> None:
+    def __init__(self, channel_labels: Sequence[str], dtype: OutputDtype) -> None:
         """Empty histogram, with the bins set by the image dtype.
 
         Args:
