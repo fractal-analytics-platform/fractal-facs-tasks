@@ -147,12 +147,84 @@
       }
     },
     {
-      "name": "Invert Channel",
+      "name": "Invert Channel Around Background",
       "category": "Image Processing",
-      "docs_info": "### Purpose\n- Invert one channel of the mosaic image, selected by label, and add it as a new channel \"<label>_inv\".\n- The channel is inverted around its background c as max(0, c - x). c is the median of the channel over the FOVs, leaving out the padding between FOVs, read from the \"FOV_histogram_table\".\n- Only the FOVs of the \"FOV_ROI_table\" are inverted; the padding between FOVs stays 0.\n\n### Outputs\n- The input image, rewritten in place with the extra \"<label>_inv\" channel; labels, tables and FCS metadata are kept\n- A \"<label>_inv\" column in the \"FOV_histogram_table\", from which the window of the new channel is set\n",
+      "docs_info": "### Purpose\n- Invert one channel of the mosaic image, selected by label, and add it as a new channel \"<label>_inv\".\n- The channel is inverted around its background c as max(0, c - x). By default, c is the median of the channel over the FOVs, leaving out the padding between FOVs, read from the \"FOV_histogram_table\". It can also be the mean or a percentile of the channel, or a custom value.\n- Only the FOVs of the \"FOV_ROI_table\" are inverted; the padding between FOVs stays 0.\n\n### Outputs\n- The input image, rewritten in place with the extra \"<label>_inv\" channel; labels, tables and FCS metadata are kept\n- A \"<label>_inv\" column in the \"FOV_histogram_table\", from which the window of the new channel is set\n",
       "type": "parallel",
       "executable_parallel": "invert_channel_task.py",
       "args_schema_parallel": {
+        "$defs": {
+          "CustomBackground": {
+            "description": "Background is a fixed value.",
+            "properties": {
+              "mode": {
+                "const": "custom",
+                "default": "custom",
+                "title": "Mode",
+                "type": "string"
+              },
+              "value": {
+                "description": "Background in the units of the image: an integer between 0 and 65535 for\nuint16 images, a value between -8 and 8 for float32 images.",
+                "title": "Value",
+                "type": "number"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "title": "CustomBackground",
+            "type": "object"
+          },
+          "MeanBackground": {
+            "description": "Background is the mean of the channel.",
+            "properties": {
+              "mode": {
+                "const": "mean",
+                "default": "mean",
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "title": "MeanBackground",
+            "type": "object"
+          },
+          "MedianBackground": {
+            "description": "Background is the median of the channel.",
+            "properties": {
+              "mode": {
+                "const": "median",
+                "default": "median",
+                "title": "Mode",
+                "type": "string"
+              }
+            },
+            "title": "MedianBackground",
+            "type": "object"
+          },
+          "PercentileBackground": {
+            "description": "Background is a percentile of the channel.",
+            "properties": {
+              "mode": {
+                "const": "percentile",
+                "default": "percentile",
+                "title": "Mode",
+                "type": "string"
+              },
+              "value": {
+                "description": "Percentile of the channel, between 0 and 100.",
+                "maximum": 100,
+                "minimum": 0,
+                "title": "Value",
+                "type": "number"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "title": "PercentileBackground",
+            "type": "object"
+          }
+        },
         "additionalProperties": false,
         "properties": {
           "zarr_url": {
@@ -164,6 +236,36 @@
             "title": "Channel Label",
             "type": "string",
             "description": "Label of the channel to invert."
+          },
+          "background_mode": {
+            "default": {
+              "mode": "median"
+            },
+            "discriminator": {
+              "mapping": {
+                "custom": "#/$defs/CustomBackground",
+                "mean": "#/$defs/MeanBackground",
+                "median": "#/$defs/MedianBackground",
+                "percentile": "#/$defs/PercentileBackground"
+              },
+              "propertyName": "mode"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/MedianBackground"
+              },
+              {
+                "$ref": "#/$defs/MeanBackground"
+              },
+              {
+                "$ref": "#/$defs/PercentileBackground"
+              },
+              {
+                "$ref": "#/$defs/CustomBackground"
+              }
+            ],
+            "title": "Background Mode",
+            "description": "How the background c is set: the `\"median\"` (default), the `\"mean\"` or a `\"percentile\"` of the channel, or a `\"custom\"` value."
           }
         },
         "required": [

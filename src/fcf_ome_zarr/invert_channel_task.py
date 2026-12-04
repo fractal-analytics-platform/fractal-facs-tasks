@@ -3,20 +3,22 @@
 import logging
 import os
 import shutil
+from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal, override
 
 import numpy as np
 from ngio import open_ome_zarr_container
 from ngio.tables import GenericTable
 from numpy.typing import NDArray
-from pydantic import validate_call
+from pydantic import BaseModel, Field, validate_call
 
 from fcf_ome_zarr.constants import (
     FCS_METADATA_FILE,
     FOV_HISTOGRAM_TABLE,
     FOV_ROI_TABLE,
     TABLE_BACKEND,
+    UINT16_MAX_INTENSITY,
 )
 from fcf_ome_zarr.histogram import FovHistogram
 
@@ -34,6 +36,83 @@ def invert(img: NDArray[Any], background: float) -> NDArray[Any]:
     return inverted.astype(img.dtype)
 
 
+class _Background(BaseModel, ABC):
+    """Base of the background modes."""
+
+    @abstractmethod
+    def compute(self, histogram: FovHistogram, channel_label: str) -> float:
+        """Background of the channel, from its histogram."""
+
+
+class MedianBackground(_Background):
+    """Background is the median of the channel."""
+
+    mode: Literal["median"] = "median"
+
+    @override
+    def compute(self, histogram: FovHistogram, channel_label: str) -> float:
+        return histogram.percentile(channel_label, 50)
+
+
+class MeanBackground(_Background):
+    """Background is the mean of the channel."""
+
+    mode: Literal["mean"] = "mean"
+
+    @override
+    def compute(self, histogram: FovHistogram, channel_label: str) -> float:
+        return histogram.mean(channel_label)
+
+
+class PercentileBackground(_Background):
+    """Background is a percentile of the channel."""
+
+    mode: Literal["percentile"] = "percentile"
+    value: Annotated[float, Field(ge=0, le=100)]
+    """Percentile of the channel, between 0 and 100."""
+
+    @override
+    def compute(self, histogram: FovHistogram, channel_label: str) -> float:
+        return histogram.percentile(channel_label, self.value)
+
+
+class CustomBackground(_Background):
+    """Background is a fixed value."""
+
+    mode: Literal["custom"] = "custom"
+    value: float
+    """
+    Background in the units of the image: an integer between 0 and 65535 for
+    uint16 images, a value between -8 and 8 for float32 images.
+    """
+
+    @override
+    def compute(self, histogram: FovHistogram, channel_label: str) -> float:
+        # The fixed value, checked against the image dtype
+        if histogram.dtype == np.uint16:
+            low, high = 0, np.iinfo(np.uint16).max
+            if not self.value.is_integer():
+                raise ValueError(
+                    f"Custom background {self.value} must be an integer for uint16 "
+                    "images."
+                )
+        else:
+            low, high = -UINT16_MAX_INTENSITY, UINT16_MAX_INTENSITY
+        if not low <= self.value <= high:
+            raise ValueError(
+                f"Custom background {self.value} is outside [{low}, {high}] for "
+                f"{histogram.dtype} images."
+            )
+        return self.value
+
+
+BackgroundMode = Annotated[
+    MedianBackground | MeanBackground | PercentileBackground | CustomBackground,
+    Field(discriminator="mode"),
+]
+"""How the background of the channel is set."""
+
+
 @validate_call
 def invert_channel_task(
     *,
@@ -41,12 +120,15 @@ def invert_channel_task(
     zarr_url: str,
     # Input parameters
     channel_label: str,
+    background_mode: BackgroundMode = Field(  # noqa: B008
+        default_factory=MedianBackground
+    ),
 ) -> None:
     """Invert one channel and add it to the image as "<channel_label>_inv".
 
     The channel is inverted around its background c as max(0, c - x), so that
-    objects darker than the background become bright. c is the median of the
-    channel over the FOVs, from the FOV_histogram_table, in the units of the
+    objects darker than the background become bright. c is computed over the
+    FOVs from the FOV_histogram_table, or set directly, in the units of the
     image. It is logged. The inverted channel is written only inside the FOVs,
     so the padding between FOVs stays 0. The new channel is added to the
     FOV_histogram_table, and its window is set from it.
@@ -57,6 +139,8 @@ def invert_channel_task(
     Args:
         zarr_url (str): URL to the OME-Zarr container
         channel_label (str): Label of the channel to invert.
+        background_mode: How the background c is set: the `"median"` (default),
+            the `"mean"` or a `"percentile"` of the channel, or a `"custom"` value.
     """
     logger.info(f"{zarr_url=}, {channel_label=}")
 
@@ -77,7 +161,7 @@ def invert_channel_task(
     histogram = FovHistogram.from_table(
         ome_zarr.get_table_as(FOV_HISTOGRAM_TABLE, GenericTable)
     )
-    background = histogram.percentile(channel_label, 50)
+    background = background_mode.compute(histogram, channel_label)
     logger.info(f"Background of {channel_label}: c = {background}")
     histogram.add_channel(inv_label)
 

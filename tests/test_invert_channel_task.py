@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -13,7 +14,15 @@ from fcf_ome_zarr.constants import (
     WINDOW_PERCENTILES,
 )
 from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
-from fcf_ome_zarr.invert_channel_task import invert, invert_channel_task
+from fcf_ome_zarr.invert_channel_task import (
+    BackgroundMode,
+    CustomBackground,
+    MeanBackground,
+    MedianBackground,
+    PercentileBackground,
+    invert,
+    invert_channel_task,
+)
 
 CHANNEL = "LightLoss_Imaging"
 
@@ -120,16 +129,67 @@ def test_metadata_and_tables_kept(zarr_url: str):
     assert (Path(zarr_url) / FCS_METADATA_FILE).exists()
 
 
-def test_background_is_median_of_fov_pixels(zarr_url: str):
+@pytest.mark.parametrize(
+    "background_mode, expected_background",
+    [
+        (MedianBackground(), lambda x: np.percentile(x, 50, method="inverted_cdf")),
+        (MeanBackground(), np.mean),
+        (
+            PercentileBackground(value=25),
+            lambda x: np.percentile(x, 25, method="inverted_cdf"),
+        ),
+    ],
+    ids=["median", "mean", "percentile"],
+)
+def test_background_modes_from_fov_pixels(
+    zarr_url: str,
+    background_mode: BackgroundMode,
+    expected_background: Callable[[np.ndarray], Any],
+):
     source = _fov_pixels(zarr_url, CHANNEL).astype(np.float64)
-    invert_channel_task(zarr_url=zarr_url, channel_label=CHANNEL)
+    invert_channel_task(
+        zarr_url=zarr_url, channel_label=CHANNEL, background_mode=background_mode
+    )
 
     inverted = _fov_pixels(zarr_url, f"{CHANNEL}_inv")
-    median = np.percentile(source, 50, method="inverted_cdf")
-    expected = np.clip(median - source, 0, None)
-    np.testing.assert_allclose(
-        inverted, expected, rtol=0, atol=_float_bin_width(inverted)
+    expected = np.clip(expected_background(source) - source, 0, None)
+    # uint16 results are rounded; float32 backgrounds are within one bin
+    atol = 0.5 if inverted.dtype == np.uint16 else _float_bin_width(inverted)
+    np.testing.assert_allclose(inverted, expected, rtol=0, atol=atol)
+
+
+def test_custom_background(zarr_url: str):
+    source = _fov_pixels(zarr_url, CHANNEL)
+    background = source.max()
+    invert_channel_task(
+        zarr_url=zarr_url,
+        channel_label=CHANNEL,
+        background_mode=CustomBackground(value=background),
     )
+
+    inverted = _fov_pixels(zarr_url, f"{CHANNEL}_inv")
+    np.testing.assert_array_equal(inverted, invert(source, background))
+
+
+def test_custom_background_out_of_bounds_raises(zarr_url: str):
+    value = np.iinfo(np.uint16).max + 1
+    with pytest.raises(ValueError, match="outside"):
+        invert_channel_task(
+            zarr_url=zarr_url,
+            channel_label=CHANNEL,
+            background_mode=CustomBackground(value=value),
+        )
+
+
+def test_custom_background_not_integer_for_uint16_raises(
+    convert_bd_s8: Callable[..., str],
+):
+    with pytest.raises(ValueError, match="integer"):
+        invert_channel_task(
+            zarr_url=convert_bd_s8(output=OutputParameters(dtype="uint16")),
+            channel_label=CHANNEL,
+            background_mode=CustomBackground(value=1.5),
+        )
 
 
 def test_inverted_channel_in_histogram_and_window(zarr_url: str):

@@ -15,6 +15,8 @@ from fcf_ome_zarr.constants import (
 )
 from fcf_ome_zarr.converters.utils import OutputDtype
 
+_FLOAT_BIN_WIDTH = 2 * UINT16_MAX_INTENSITY / FLOAT_HISTOGRAM_N_BINS
+
 
 class FovHistogram:
     """Per-channel pixel counts of the FOVs, without the padding between them.
@@ -76,10 +78,9 @@ class FovHistogram:
         if self.dtype == np.float32:
             if np.isnan(pixels).any():
                 raise ValueError("Cannot count NaN values in the histogram")
-            bin_width = 2 * UINT16_MAX_INTENSITY / FLOAT_HISTOGRAM_N_BINS
             # float64, so values close to a bin edge are not rounded into the next bin
             bins = np.floor(
-                (pixels.astype(np.float64) + UINT16_MAX_INTENSITY) / bin_width
+                (pixels.astype(np.float64) + UINT16_MAX_INTENSITY) / _FLOAT_BIN_WIDTH
             )
             # Values outside the range are counted in the edge bins
             indices = np.clip(bins, 0, FLOAT_HISTOGRAM_N_BINS - 1).astype(np.intp)
@@ -100,6 +101,18 @@ class FovHistogram:
         # First bin reaching q% of the pixels, and holding at least one pixel
         rank = max(q / 100 * cumulative[-1], 1)
         return float(self.bin_starts[np.searchsorted(cumulative, rank)])
+
+    def mean(self, channel_label: str) -> float:
+        """Mean of a channel.
+
+        Exact for uint16. For float32, from the bin centres, so at most half a bin
+        width from the exact value.
+        """
+        values = self.bin_starts.astype(np.float64)
+        if self.dtype == np.float32:
+            values += _FLOAT_BIN_WIDTH / 2
+        counts = self._counts[self.channel_labels.index(channel_label)]
+        return float(np.average(values, weights=counts))
 
     def viewer_windows(self) -> list[tuple[float, float]]:
         """Viewer window of each channel, from the `WINDOW_PERCENTILES`."""
