@@ -24,7 +24,7 @@ TASK_LIST = [
         docs_info="file:docs_info/label_to_event_task.md",
     ),
     ParallelTask(
-        name="Invert Channel",
+        name="Invert Channel Around Background",
         executable="invert_channel_task.py",
         category="Image Processing",
         docs_info="file:docs_info/invert_channel_task.md",

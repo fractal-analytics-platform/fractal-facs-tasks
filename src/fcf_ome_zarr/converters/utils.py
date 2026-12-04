@@ -4,11 +4,17 @@ from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, PositiveInt
 
+MosaicLayoutType = Literal["column", "row"]
+"""Layouts of the images in the mosaic."""
+
+OutputDtype = Literal["uint16", "float32"]
+"""Data types the converter can write."""
+
 
 class MosaicParameters(BaseModel):
     """How the images are arranged in the mosaic and how it is stored."""
 
-    layout: Literal["column", "row"] = "column"
+    layout: MosaicLayoutType = "column"
     """
     How the images are placed in the mosaic:
     - `"column"`: images are stacked in columns inside each chunk, with little
@@ -37,7 +43,7 @@ class MosaicParameters(BaseModel):
 class OutputParameters(BaseModel):
     """Format of the output OME-Zarr."""
 
-    dtype: Literal["uint16", "float32"] = "uint16"
+    dtype: OutputDtype = "uint16"
     """
     Data type of the image. "uint16": values are clipped to [0, 8] and scaled
     linearly to the full uint16 range. "float32": original values. We recommend
