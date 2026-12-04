@@ -12,6 +12,14 @@ IMAGE_ROI_TABLE: Final = "image_ROI_table"
 # Blocks of whole FOVs, to run downstream tasks block by block
 PROCESSING_ROI_TABLE: Final = "processing_ROI_table"
 FCS_EVENTS_TABLE: Final = "fcs_events"
+# Per-channel histogram of the FOV pixels, without the padding between FOVs
+FOV_HISTOGRAM_TABLE: Final = "FOV_histogram_table"
+
+# Column of the FOV histogram table holding the start value of each bin
+HISTOGRAM_BIN_COLUMN: Final = "bin_start"
+# Number of histogram bins of float32 images, evenly spaced over
+# [-UINT16_MAX_INTENSITY, UINT16_MAX_INTENSITY]
+FLOAT_HISTOGRAM_N_BINS: Final = 65536
 
 # JSON file written next to the image zarr.json, holding the FCS TEXT keywords
 FCS_METADATA_FILE: Final = "fcs_metadata.json"

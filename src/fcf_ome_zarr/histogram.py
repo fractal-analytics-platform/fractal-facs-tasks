@@ -1,0 +1,84 @@
+"""Per-channel histogram of the FOV pixels, stored as a table."""
+
+from collections.abc import Sequence
+from typing import Literal
+
+import numpy as np
+import polars as pl
+from ngio.tables import GenericTable
+
+from fcf_ome_zarr.constants import (
+    FLOAT_HISTOGRAM_N_BINS,
+    HISTOGRAM_BIN_COLUMN,
+    UINT16_MAX_INTENSITY,
+)
+
+
+class FovHistogram:
+    """Per-channel pixel counts of the FOVs, without the padding between them.
+
+    uint16 images have one bin per value. float32 images have
+    `FLOAT_HISTOGRAM_N_BINS` bins evenly spaced over
+    [-UINT16_MAX_INTENSITY, UINT16_MAX_INTENSITY], and values outside it are
+    counted in the edge bins.
+
+    Attributes:
+        channel_labels: Channel labels, also the names of the count columns.
+        dtype: Data type of the counted images.
+        bin_starts: Start value of each bin, in the image dtype.
+    """
+
+    def __init__(
+        self, channel_labels: Sequence[str], dtype: Literal["uint16", "float32"]
+    ) -> None:
+        """Empty histogram, with the bins set by the image dtype.
+
+        Args:
+            channel_labels: Channel labels of the image.
+            dtype: Data type of the image, "uint16" or "float32".
+        """
+        self.channel_labels = tuple(channel_labels)
+        self.dtype = np.dtype(dtype)
+        if self.dtype == np.uint16:
+            n_bins = np.iinfo(np.uint16).max + 1
+            self.bin_starts = np.arange(n_bins, dtype=np.uint16)
+        else:
+            n_bins = FLOAT_HISTOGRAM_N_BINS
+            self.bin_starts = np.linspace(
+                -UINT16_MAX_INTENSITY,
+                UINT16_MAX_INTENSITY,
+                n_bins,
+                endpoint=False,
+                dtype=np.float32,
+            )
+        self._counts = np.zeros((len(self.channel_labels), n_bins), dtype=np.int64)
+
+    def add(self, image: np.ndarray) -> None:
+        """Count the pixels of one (c, y, x) FOV, in the histogram dtype."""
+        if self.dtype == np.float32:
+            if np.isnan(image).any():
+                raise ValueError("Cannot count NaN values in the histogram")
+            bin_width = 2 * UINT16_MAX_INTENSITY / FLOAT_HISTOGRAM_N_BINS
+            # float64, so values close to a bin edge are not rounded into the next bin
+            bins = np.floor(
+                (image.astype(np.float64) + UINT16_MAX_INTENSITY) / bin_width
+            )
+            # Values outside the range are counted in the edge bins
+            indices = np.clip(bins, 0, FLOAT_HISTOGRAM_N_BINS - 1).astype(np.intp)
+        else:
+            # uint16 values are their own bin indices
+            indices = image
+        n_bins = self._counts.shape[1]
+        for c, channel in enumerate(indices):
+            self._counts[c] += np.bincount(channel.ravel(), minlength=n_bins)
+
+    def to_table(self) -> GenericTable:
+        """Table with the bin start column and one count column per channel."""
+        columns = [
+            pl.Series(HISTOGRAM_BIN_COLUMN, self.bin_starts),
+            *(
+                pl.Series(label, counts)
+                for label, counts in zip(self.channel_labels, self._counts, strict=True)
+            ),
+        ]
+        return GenericTable(pl.DataFrame(columns))

@@ -10,7 +10,7 @@ import tifffile
 import zarr
 from ngio import open_ome_zarr_container, open_ome_zarr_plate
 
-from fcf_ome_zarr.constants import FCS_METADATA_FILE
+from fcf_ome_zarr.constants import FCS_METADATA_FILE, UINT16_MAX_INTENSITY
 from fcf_ome_zarr.converters.fcf_bd_converter import (
     MosaicSource,
     _find_fcs_file,
@@ -23,6 +23,7 @@ from fcf_ome_zarr.converters.utils import (
     MosaicParameters,
     OutputParameters,
 )
+from fcf_ome_zarr.histogram import FovHistogram
 from fcf_ome_zarr.utils import sanitize_string
 from tests.conftest import EXAMPLE_MOSAIC, ExampleBDDataset
 
@@ -244,6 +245,7 @@ def test_converter_writes_roi_tables(
 
     assert set(ome_zarr.list_tables()) == {
         "FOV_ROI_table",
+        "FOV_histogram_table",
         "image_ROI_table",
         "processing_ROI_table",
     }
@@ -251,6 +253,42 @@ def test_converter_writes_roi_tables(
     assert len(ome_zarr.get_roi_table("image_ROI_table").rois()) == 1
     # EXAMPLE_MOSAIC has one image per chunk
     assert len(ome_zarr.get_roi_table("processing_ROI_table").rois()) == 4
+
+
+@pytest.mark.parametrize("dtype", ["uint16", "float32"])
+def test_histogram_counts_fov_pixels_only(
+    tmp_path: Path, example_bd_dataset: ExampleBDDataset, dtype: str
+):
+    zarr_url = run_converter(
+        tmp_path,
+        example_bd_dataset.tiff_dir,
+        # Chunks taller than two images, so there is padding below each column
+        mosaic=MosaicParameters(layout="column", target_chunk_size=150),
+        output=OutputParameters(dtype=dtype),
+    )
+    ome_zarr = open_ome_zarr_container(zarr_url)
+    image = ome_zarr.get_image()
+    histogram = ome_zarr.get_table("FOV_histogram_table").dataframe
+    assert list(histogram.columns) == ["bin_start", *image.channel_labels]
+
+    rois = ome_zarr.get_roi_table("FOV_ROI_table").rois()
+    n_channels = len(image.channel_labels)
+    fov_pixels = np.concatenate(
+        [image.get_roi_as_numpy(roi).reshape(n_channels, -1) for roi in rois], axis=1
+    )
+    assert fov_pixels.shape[1] < image.shape[-2] * image.shape[-1]
+
+    for c, label in enumerate(image.channel_labels):
+        counts = histogram[label].to_numpy()
+        if dtype == "uint16":
+            expected = np.bincount(fov_pixels[c], minlength=len(counts))
+        else:
+            expected, _ = np.histogram(
+                fov_pixels[c],
+                bins=len(counts),
+                range=(-UINT16_MAX_INTENSITY, UINT16_MAX_INTENSITY),
+            )
+        np.testing.assert_array_equal(counts, expected)
 
 
 def test_converter_writes_channel_metadata(
@@ -323,7 +361,8 @@ def test_image_with_unexpected_shape_raises():
             source,
             block_size=layout.chunk,
             add_z_singleton=False,
-            convert_to_uint16=False,
+            dtype="float32",
+            histogram=FovHistogram(layout.channel_labels, "float32"),
         )
 
 

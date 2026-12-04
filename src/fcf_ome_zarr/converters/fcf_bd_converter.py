@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import flowio
 import ngio
@@ -23,6 +23,7 @@ from fcf_ome_zarr.constants import (
     EVENT_INDEX_KEY,
     FCS_EVENTS_TABLE,
     FCS_METADATA_FILE,
+    FOV_HISTOGRAM_TABLE,
     FOV_ROI_TABLE,
     IMAGE_ROI_TABLE,
     NGFF_VERSION,
@@ -40,6 +41,7 @@ from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
     MosaicParameters,
 )
+from fcf_ome_zarr.histogram import FovHistogram
 from fcf_ome_zarr.readers.cvw import IMAGE_WIDTH, CvwFile
 from fcf_ome_zarr.utils import sanitize_string
 
@@ -66,6 +68,8 @@ def fcf_bd_converter(
     The images are placed in the mosaic following the chosen layout, and each is
     recorded as a ROI in the "FOV_ROI_table". The "processing_ROI_table" splits
     the mosaic into blocks of whole images, to run downstream tasks block by block.
+    The "FOV_histogram_table" holds the per-channel histogram of the image pixels,
+    without the padding between images.
     If an FCS file is given, its raw event data is saved as the "fcs_events"
     feature table.
 
@@ -151,12 +155,14 @@ def fcf_bd_converter(
     ngio_image = ome_zarr_container.get_image()
 
     # Write whole chunks (or shards) at once, so each is written only once
+    histogram = FovHistogram(layout.channel_labels, dtype)
     _write_mosaic(
         zarr_array=ngio_image.zarr_array,
         source=source,
         block_size=layout.shard or layout.chunk,
         add_z_singleton=add_z_singleton,
-        convert_to_uint16=dtype == "uint16",
+        dtype=dtype,
+        histogram=histogram,
     )
 
     # --- Create ROI table ---
@@ -168,6 +174,13 @@ def fcf_bd_converter(
     ome_zarr_container.add_table(
         PROCESSING_ROI_TABLE,
         RoiTable(rois=layout.get_processing_rois()),
+        overwrite=overwrite,
+        backend=TABLE_BACKEND,
+    )
+
+    ome_zarr_container.add_table(
+        FOV_HISTOGRAM_TABLE,
+        histogram.to_table(),
         overwrite=overwrite,
         backend=TABLE_BACKEND,
     )
@@ -313,22 +326,25 @@ def _write_mosaic(
     source: MosaicSource,
     block_size: tuple[int, int],
     add_z_singleton: bool,
-    convert_to_uint16: bool,
+    dtype: Literal["uint16", "float32"],
+    histogram: FovHistogram,
 ) -> None:
     """Fill the mosaic block by block, with the images placed as in the layout.
 
     Each block holds only whole images. It is assembled in memory for all
     channels, zero-padded, and written with a single assignment, so each chunk
     (or shard) is written only once. Blocks without images are not written, and
-    read as zeros.
+    read as zeros. Each image is counted in the histogram as it is placed, so the
+    padding is not counted.
 
     Args:
         zarr_array: Mosaic array, (c, y, x) or (c, z, y, x) with a singleton z.
         source: Images to place in the mosaic, with their layout.
         block_size: (y, x) block size in pixels, a whole number of chunks.
         add_z_singleton: Whether the array has a singleton z axis.
-        convert_to_uint16: Whether to convert each block with `float_to_uint16`
-            before writing it.
+        dtype: Data type of the mosaic. For uint16, each image is converted with
+            `float_to_uint16`.
+        histogram: Histogram of the output dtype, updated with each image.
     """
     layout = source.layout
     block_y, block_x = block_size
@@ -341,7 +357,7 @@ def _write_mosaic(
         xs = slice(col * block_x, min((col + 1) * block_x, layout.size.x))
         block = np.zeros(
             (layout.n_channels, ys.stop - ys.start, xs.stop - xs.start),
-            dtype=np.float32,
+            dtype=dtype,
         )
         for i in images:
             img = source.read_image(i)
@@ -349,11 +365,12 @@ def _write_mosaic(
                 raise ValueError(
                     f"Image {i} has shape {img.shape[1:]}, expected {layout.shapes[i]}"
                 )
+            if dtype == "uint16":
+                img = float_to_uint16(img)
+            histogram.add(img)
             y0, x0 = layout.origins[i][0] - ys.start, layout.origins[i][1] - xs.start
             block[:, y0 : y0 + img.shape[1], x0 : x0 + img.shape[2]] = img
 
-        if convert_to_uint16:
-            block = float_to_uint16(block)
         if add_z_singleton:
             zarr_array[:, 0, ys, xs] = block
         else:
