@@ -14,7 +14,6 @@ from numpy.typing import NDArray
 from pydantic import BaseModel, Field, validate_call
 
 from fcf_ome_zarr.constants import (
-    FCS_METADATA_FILE,
     FOV_HISTOGRAM_TABLE,
     FOV_ROI_TABLE,
     TABLE_BACKEND,
@@ -203,11 +202,6 @@ def invert_channel_task(
         backend=TABLE_BACKEND,
     )
     derived.set_channel_windows(starts_ends=histogram.viewer_windows())
-
-    # Not managed by ngio, so copied by hand
-    fcs_metadata = Path(zarr_url) / FCS_METADATA_FILE
-    if fcs_metadata.exists():
-        shutil.copy(fcs_metadata, Path(derived_url) / FCS_METADATA_FILE)
 
     # Swap the derived image in place of the input
     tmp_url = f"{zarr_url}_tmp"

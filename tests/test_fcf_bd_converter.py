@@ -1,4 +1,3 @@
-import json
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -11,7 +10,6 @@ import zarr
 from ngio import OmeZarrContainer, open_ome_zarr_container, open_ome_zarr_plate
 
 from fcf_ome_zarr.constants import (
-    FCS_METADATA_FILE,
     FLOAT_HISTOGRAM_N_BINS,
     UINT16_MAX_INTENSITY,
     WINDOW_PERCENTILES,
@@ -22,6 +20,7 @@ from fcf_ome_zarr.converters.fcf_bd_converter import (
     _write_mosaic,
     fcf_bd_converter,
 )
+from fcf_ome_zarr.converters.fcs_events import FcsEventsTable
 from fcf_ome_zarr.converters.mosaic import ImageShape, MosaicLayout, PixelSize
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
@@ -470,9 +469,10 @@ def test_converter_writes_fcs_metadata(
         tmp_path, example_bd_dataset.tiff_dir, fcs_file_path=str(fcs_path)
     )
 
-    # All TEXT keywords, unchanged, next to the image zarr.json
-    metadata = json.loads((zarr_url / FCS_METADATA_FILE).read_text())
-    assert metadata == {"fcs_text": flowio.FlowData(fcs_path, only_text=True).text}
+    # All TEXT keywords, unchanged, in the table metadata
+    ome_zarr = open_ome_zarr_container(zarr_url)
+    table = ome_zarr.get_table_as("fcs_events", FcsEventsTable)
+    assert table.meta.fcs_text == flowio.FlowData(fcs_path, only_text=True).text
 
 
 def test_converter_without_fcs_warns_and_writes_no_fcs_table(
