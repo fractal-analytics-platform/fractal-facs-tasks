@@ -1,6 +1,7 @@
 """Per-channel histogram of the FOV pixels, stored as a table."""
 
 from collections.abc import Sequence
+from typing import Self
 
 import numpy as np
 import polars as pl
@@ -52,24 +53,41 @@ class FovHistogram:
             )
         self._counts = np.zeros((len(self.channel_labels), n_bins), dtype=np.int64)
 
-    def add(self, image: np.ndarray) -> None:
-        """Count the pixels of one (c, y, x) FOV, in the histogram dtype."""
+    @classmethod
+    def from_table(cls, table: GenericTable) -> Self:
+        """Histogram read from a table written by `to_table`."""
+        data = table.lazy_frame.collect()
+        dtype: OutputDtype = (
+            "uint16" if data[HISTOGRAM_BIN_COLUMN].dtype == pl.UInt16 else "float32"
+        )
+        labels = [label for label in data.columns if label != HISTOGRAM_BIN_COLUMN]
+        histogram = cls(labels, dtype)
+        histogram._counts = np.stack([data[label].to_numpy() for label in labels])
+        return histogram
+
+    def add_channel(self, channel_label: str) -> None:
+        """Add a channel with no counts, after the existing ones."""
+        self.channel_labels = (*self.channel_labels, channel_label)
+        new_counts = np.zeros((1, self._counts.shape[1]), dtype=np.int64)
+        self._counts = np.concatenate([self._counts, new_counts])
+
+    def add(self, channel_label: str, pixels: np.ndarray) -> None:
+        """Count the pixels of one FOV channel, of any shape, in the histogram dtype."""
         if self.dtype == np.float32:
-            if np.isnan(image).any():
+            if np.isnan(pixels).any():
                 raise ValueError("Cannot count NaN values in the histogram")
             bin_width = 2 * UINT16_MAX_INTENSITY / FLOAT_HISTOGRAM_N_BINS
             # float64, so values close to a bin edge are not rounded into the next bin
             bins = np.floor(
-                (image.astype(np.float64) + UINT16_MAX_INTENSITY) / bin_width
+                (pixels.astype(np.float64) + UINT16_MAX_INTENSITY) / bin_width
             )
             # Values outside the range are counted in the edge bins
             indices = np.clip(bins, 0, FLOAT_HISTOGRAM_N_BINS - 1).astype(np.intp)
         else:
             # uint16 values are their own bin indices
-            indices = image
-        n_bins = self._counts.shape[1]
-        for c, channel in enumerate(indices):
-            self._counts[c] += np.bincount(channel.ravel(), minlength=n_bins)
+            indices = pixels
+        c = self.channel_labels.index(channel_label)
+        self._counts[c] += np.bincount(indices.ravel(), minlength=self._counts.shape[1])
 
     def percentile(self, channel_label: str, q: float) -> float:
         """q-th percentile of a channel, as the start of the bin it falls in.

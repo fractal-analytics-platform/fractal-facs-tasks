@@ -8,10 +8,17 @@ from typing import Any
 
 import numpy as np
 from ngio import open_ome_zarr_container
+from ngio.tables import GenericTable
 from numpy.typing import NDArray
 from pydantic import validate_call
 
-from fcf_ome_zarr.constants import FCS_METADATA_FILE, FOV_ROI_TABLE
+from fcf_ome_zarr.constants import (
+    FCS_METADATA_FILE,
+    FOV_HISTOGRAM_TABLE,
+    FOV_ROI_TABLE,
+    TABLE_BACKEND,
+)
+from fcf_ome_zarr.histogram import FovHistogram
 
 logger = logging.getLogger("invert_channel_task")
 
@@ -39,10 +46,10 @@ def invert_channel_task(
 
     The channel is inverted around its background c as max(0, c - x), so that
     objects darker than the background become bright. c is the median of the
-    per-FOV medians of the channel, over the ROIs of the FOV_ROI_table, in the
-    units of the image. It is logged. The inverted channel is written only
-    inside the FOVs, so the padding between FOVs stays 0. The window of the new
-    channel is the source window inverted the same way.
+    channel over the FOVs, from the FOV_histogram_table, in the units of the
+    image. It is logged. The inverted channel is written only inside the FOVs,
+    so the padding between FOVs stays 0. The new channel is added to the
+    FOV_histogram_table, and its window is set from it.
 
     The image is rewritten with the extra channel next to the input, then
     swapped in place of it. Labels, tables and the FCS metadata are kept.
@@ -66,14 +73,13 @@ def invert_channel_task(
     if np.dtype(image.dtype).kind not in "uf":
         raise TypeError(f"Cannot invert images of dtype {image.dtype}.")
 
-    # First pass: background c, leaving out the padding between FOVs
-    rois = ome_zarr.get_roi_table(FOV_ROI_TABLE).rois()
-    fov_medians = [
-        np.median(image.get_roi_as_numpy(roi, channel_selection=channel_label))
-        for roi in rois
-    ]
-    background = float(np.median(fov_medians))
+    # Background c, leaving out the padding between FOVs
+    histogram = FovHistogram.from_table(
+        ome_zarr.get_table_as(FOV_HISTOGRAM_TABLE, GenericTable)
+    )
+    background = histogram.percentile(channel_label, 50)
     logger.info(f"Background of {channel_label}: c = {background}")
+    histogram.add_channel(inv_label)
 
     derived_url = f"{zarr_url}_inverted"
     if Path(derived_url).exists():
@@ -95,28 +101,24 @@ def invert_channel_task(
     derived_image = derived.get_image()
     logger.info(f"Derived image: {derived_image=}")
 
-    # Second pass: write only inside the FOVs, so the padding stays at 0
-    for roi in rois:
+    # Write only inside the FOVs, so the padding stays at 0
+    for roi in ome_zarr.get_roi_table(FOV_ROI_TABLE).rois():
         derived_image.set_roi(
             roi, image.get_roi_as_numpy(roi), channel_selection=channel_labels
         )
         source_img = image.get_roi_as_numpy(roi, channel_selection=channel_label)
-        derived_image.set_roi(
-            roi, invert(source_img, background), channel_selection=inv_label
-        )
+        inverted = invert(source_img, background)
+        derived_image.set_roi(roi, inverted, channel_selection=inv_label)
+        histogram.add(inv_label, inverted)
     derived_image.consolidate(mode="auto")
 
-    # Keep the windows of the original channels; the new one mirrors the source.
-    # Percentiles are not recomputed, since they would count the padding.
-    windows = {
-        ch.label: (ch.channel_visualisation.start, ch.channel_visualisation.end)
-        for ch in image.channels_meta.channels
-    }
-    start, end = windows[channel_label]
-    windows[inv_label] = (max(0.0, background - end), max(0.0, background - start))
-    derived.set_channel_windows(
-        starts_ends=[windows[label] for label in derived.channel_labels]
+    derived.add_table(
+        FOV_HISTOGRAM_TABLE,
+        histogram.to_table(),
+        overwrite=True,
+        backend=TABLE_BACKEND,
     )
+    derived.set_channel_windows(starts_ends=histogram.viewer_windows())
 
     # Not managed by ngio, so copied by hand
     fcs_metadata = Path(zarr_url) / FCS_METADATA_FILE

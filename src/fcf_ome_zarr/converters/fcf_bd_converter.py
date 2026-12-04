@@ -368,7 +368,8 @@ def _write_mosaic(
                 )
             if dtype == "uint16":
                 img = float_to_uint16(img)
-            histogram.add(img)
+            for label, channel in zip(layout.channel_labels, img, strict=True):
+                histogram.add(label, channel)
             y0, x0 = layout.origins[i][0] - ys.start, layout.origins[i][1] - xs.start
             block[:, y0 : y0 + img.shape[1], x0 : x0 + img.shape[2]] = img
 

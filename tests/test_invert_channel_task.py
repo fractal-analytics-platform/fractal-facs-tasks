@@ -7,8 +7,10 @@ from ngio import open_ome_zarr_container
 
 from fcf_ome_zarr.constants import (
     FCS_METADATA_FILE,
+    FLOAT_HISTOGRAM_N_BINS,
     FOV_ROI_TABLE,
     UINT16_MAX_INTENSITY,
+    WINDOW_PERCENTILES,
 )
 from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
 from fcf_ome_zarr.invert_channel_task import invert, invert_channel_task
@@ -34,19 +36,21 @@ def _channel(zarr_url: str, label: str) -> np.ndarray:
     return image.get_as_numpy(channel_selection=label, axes_order="yx")
 
 
-def _background(zarr_url: str) -> float:
-    """Median of the per-FOV medians of the source channel."""
+def _fov_pixels(zarr_url: str, label: str) -> np.ndarray:
+    """All pixels of a channel inside the FOVs, without the padding."""
     ome_zarr = open_ome_zarr_container(zarr_url)
     image = ome_zarr.get_image()
     rois = ome_zarr.get_roi_table(FOV_ROI_TABLE).rois()
-    return float(
-        np.median(
-            [
-                np.median(image.get_roi_as_numpy(r, channel_selection=CHANNEL))
-                for r in rois
-            ]
-        )
+    return np.concatenate(
+        [image.get_roi_as_numpy(r, channel_selection=label).ravel() for r in rois]
     )
+
+
+def _float_bin_width(pixels: np.ndarray) -> float:
+    """Histogram bin width: 0 (exact) for uint16, one float32 bin otherwise."""
+    if pixels.dtype == np.uint16:
+        return 0.0
+    return 2 * UINT16_MAX_INTENSITY / FLOAT_HISTOGRAM_N_BINS
 
 
 def test_invert():
@@ -71,10 +75,15 @@ def test_float32_and_uint16_match(convert_bd_s8: Callable[..., str]):
 
     inverted = _channel(float_url, f"{CHANNEL}_inv")
     assert inverted.max() > 0
-    # uint16 = round(float * scale); c and x each round by up to 0.5
+    # uint16 = round(float * scale); c and x each round by up to 0.5, and the
+    # float32 c is up to one histogram bin below the median
     scale = np.iinfo(np.uint16).max / UINT16_MAX_INTENSITY
+    bin_width = 2 * UINT16_MAX_INTENSITY / FLOAT_HISTOGRAM_N_BINS
     np.testing.assert_allclose(
-        _channel(uint_url, f"{CHANNEL}_inv") / scale, inverted, rtol=0, atol=2 / scale
+        _channel(uint_url, f"{CHANNEL}_inv") / scale,
+        inverted,
+        rtol=0,
+        atol=2 / scale + bin_width,
     )
 
 
@@ -107,13 +116,37 @@ def test_metadata_and_tables_kept(zarr_url: str):
     *originals, inverted = after.get_image().channels_meta.channels
     assert originals == channels
     assert inverted.label == f"{CHANNEL}_inv"
-    # The window is inverted like the data: max(0, c - x)
-    c = _background(zarr_url)
-    source = next(ch for ch in channels if ch.label == CHANNEL).channel_visualisation
-    window = (inverted.channel_visualisation.start, inverted.channel_visualisation.end)
-    assert window == pytest.approx((max(0, c - source.end), max(0, c - source.start)))
     assert after.list_tables() == tables
     assert (Path(zarr_url) / FCS_METADATA_FILE).exists()
+
+
+def test_background_is_median_of_fov_pixels(zarr_url: str):
+    source = _fov_pixels(zarr_url, CHANNEL).astype(np.float64)
+    invert_channel_task(zarr_url=zarr_url, channel_label=CHANNEL)
+
+    inverted = _fov_pixels(zarr_url, f"{CHANNEL}_inv")
+    median = np.percentile(source, 50, method="inverted_cdf")
+    expected = np.clip(median - source, 0, None)
+    np.testing.assert_allclose(
+        inverted, expected, rtol=0, atol=_float_bin_width(inverted)
+    )
+
+
+def test_inverted_channel_in_histogram_and_window(zarr_url: str):
+    invert_channel_task(zarr_url=zarr_url, channel_label=CHANNEL)
+
+    ome_zarr = open_ome_zarr_container(zarr_url)
+    inverted = _fov_pixels(zarr_url, f"{CHANNEL}_inv")
+    histogram = ome_zarr.get_table("FOV_histogram_table").dataframe
+    assert list(histogram.columns)[-1] == f"{CHANNEL}_inv"
+    assert histogram[f"{CHANNEL}_inv"].to_numpy().sum() == inverted.size
+
+    channel = ome_zarr.get_image().channels_meta.channels[-1]
+    window = channel.channel_visualisation
+    start, end = np.percentile(inverted, WINDOW_PERCENTILES, method="inverted_cdf")
+    bin_width = _float_bin_width(inverted)
+    assert start - bin_width <= window.start <= start
+    assert end - bin_width <= window.end <= end
 
 
 def test_unknown_label_raises(zarr_url: str):
