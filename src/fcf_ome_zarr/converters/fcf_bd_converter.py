@@ -1,6 +1,5 @@
 """Converter for the BD S8 and A8 cell sorter imaging data at UZH FCF"""
 
-import json
 import logging
 from collections import defaultdict
 from collections.abc import Callable
@@ -8,21 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-import flowio
 import ngio
 import numpy as np
-import polars as pl
 import tifffile
-from ngio.tables import FeatureTable, RoiTable
-from ngio.tables.v1._feature_table import FeatureTableMeta
+from ngio.tables import RoiTable
 from pydantic import Field, validate_call
 from zarr import Array
 from zarr.storage import LocalStore
 
 from fcf_ome_zarr.constants import (
-    EVENT_INDEX_KEY,
     FCS_EVENTS_TABLE,
-    FCS_METADATA_FILE,
     FOV_HISTOGRAM_TABLE,
     FOV_ROI_TABLE,
     IMAGE_ROI_TABLE,
@@ -42,6 +36,7 @@ from fcf_ome_zarr.converters.utils import (
     MosaicParameters,
     OutputDtype,
 )
+from fcf_ome_zarr.fcs import BdRecordingMeta, FcsEventsTable
 from fcf_ome_zarr.histogram import FovHistogram
 from fcf_ome_zarr.readers.cvw import IMAGE_WIDTH, CvwFile
 from fcf_ome_zarr.utils import sanitize_string
@@ -72,7 +67,8 @@ def fcf_bd_converter(
     The "FOV_histogram_table" holds the per-channel histogram of the image pixels,
     without the padding between images.
     If an FCS file is given, its raw event data is saved as the "fcs_events"
-    feature table.
+    feature table, with the main recording metadata and all its keywords in the
+    table metadata.
 
     Args:
         zarr_dir: path of the directory where the new OME-Zarrs will be
@@ -82,10 +78,10 @@ def fcf_bd_converter(
             folder containing the exported TIFF files, or a `.cvw` waveform
             file.
         fcs_file_path: Path to the FCS file of the same recording. If provided,
-            all its events are saved as the "fcs_events" feature table,
-            while its metadata is saved under in a "fcs_metadata.json" file
-            next to the image "zarr.json". If None, the task will look for it
-            in the same folder as input_path.
+            all its events are saved as the "fcs_events" feature table, with
+            its metadata in the table metadata. Must be exported by BD
+            FACSChorus. If None, the task will look for it in the same folder
+            as input_path.
         zarr_name: Name of the output OME-Zarr, without the ".ome.zarr"
             extension. If None, the name of the TIFF folder or of the
             `.cvw` file is used, with special characters replaced by underscores.
@@ -195,11 +191,10 @@ def fcf_bd_converter(
     if fcs_path is not None:
         ome_zarr_container.add_table(
             FCS_EVENTS_TABLE,
-            read_fcs_events(fcs_path),
+            FcsEventsTable.from_fcs(fcs_path, BdRecordingMeta.from_fcs_text),
             overwrite=overwrite,
             backend=TABLE_BACKEND,
         )
-        write_fcs_metadata(fcs_path, zarr_url / FCS_METADATA_FILE)
 
     ngio_image.consolidate(mode="auto")
     # Set contrast limits for viewers, from the FOV pixels only
@@ -377,31 +372,6 @@ def _write_mosaic(
             zarr_array[:, 0, ys, xs] = block
         else:
             zarr_array[:, ys, xs] = block
-
-
-def read_fcs_events(fcs_path: Path) -> FeatureTable:
-    """Read all events of an FCS file into a feature table indexed by event_index.
-
-    Columns are the raw ($PnN) parameter names, unchanged. Values are read as
-    float32, even for parameters stored as integers. The event_index is the
-    position of the event in the file, which matches the FOV ROI names.
-    """
-    fcs = flowio.FlowData(fcs_path)
-    events = fcs.as_array(preprocess=False).astype(np.float32)
-    data = pl.DataFrame(events, schema=fcs.pnn_labels, orient="row")
-    data = data.with_columns(pl.Series(EVENT_INDEX_KEY, np.arange(len(data))))
-    return FeatureTable(data, meta=FeatureTableMeta(index_key=EVENT_INDEX_KEY))
-
-
-def write_fcs_metadata(fcs_path: Path, metadata_path: Path) -> None:
-    """Dump all TEXT keywords of an FCS file to a JSON file under "fcs_text".
-
-    Keywords are as read by flowio (lowercased, without the leading "$"),
-    values are the unchanged strings. An existing file is overwritten.
-    """
-    fcs = flowio.FlowData(fcs_path, only_text=True)
-    with open(metadata_path, "w") as f:
-        json.dump({"fcs_text": fcs.text}, f, indent=2)
 
 
 if __name__ == "__main__":

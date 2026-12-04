@@ -7,13 +7,13 @@ import pytest
 from ngio import open_ome_zarr_container
 
 from fcf_ome_zarr.constants import (
-    FCS_METADATA_FILE,
     FLOAT_HISTOGRAM_N_BINS,
     FOV_ROI_TABLE,
     UINT16_MAX_INTENSITY,
     WINDOW_PERCENTILES,
 )
 from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
+from fcf_ome_zarr.fcs import FcsEventsTable
 from fcf_ome_zarr.invert_channel_task import (
     BackgroundMode,
     CustomBackground,
@@ -118,6 +118,7 @@ def test_metadata_and_tables_kept(zarr_url: str):
     before = open_ome_zarr_container(zarr_url)
     channels = before.get_image().channels_meta.channels
     tables = before.list_tables()
+    fcs_text = before.get_table_as("fcs_events", FcsEventsTable).meta.fcs_text
 
     invert_channel_task(zarr_url=zarr_url, channel_label=CHANNEL)
 
@@ -126,7 +127,7 @@ def test_metadata_and_tables_kept(zarr_url: str):
     assert originals == channels
     assert inverted.label == f"{CHANNEL}_inv"
     assert after.list_tables() == tables
-    assert (Path(zarr_url) / FCS_METADATA_FILE).exists()
+    assert after.get_table_as("fcs_events", FcsEventsTable).meta.fcs_text == fcs_text
 
 
 @pytest.mark.parametrize(

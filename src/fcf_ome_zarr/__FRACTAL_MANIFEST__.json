@@ -282,7 +282,7 @@
       "tags": [
         "FACS"
       ],
-      "docs_info": "### Purpose\n- Convert data from BD S8 and A8 Flow Cytometers to OME-Zarr format.\n- Supports TIFFs or CVW files.\n\n### Outputs\n- A single mosaic OME-Zarr file containing all converted images.\n- A \"FOV_ROI_table\" with one ROI per image, and a \"processing_ROI_table\" with blocks of whole images, to run downstream tasks block by block.\n- A \"FOV_histogram_table\" with the histogram of each channel over the images only, without the padding between them.\n- By default, images are converted to uint16 (values clipped to [0, 8] and scaled to the full uint16 range)\n- If an FCS file is provided, the raw values of all events are saved in an \"fcs_events\" feature table, and the keyword metadata values are saved in an \"fcs_metadata.json\".\n",
+      "docs_info": "### Purpose\n- Convert data from BD S8 and A8 Flow Cytometers to OME-Zarr format.\n- Supports TIFFs or CVW files.\n\n### Outputs\n- A single mosaic OME-Zarr file containing all converted images.\n- A \"FOV_ROI_table\" with one ROI per image, and a \"processing_ROI_table\" with blocks of whole images, to run downstream tasks block by block.\n- A \"FOV_histogram_table\" with the histogram of each channel over the images only, without the padding between them.\n- By default, images are converted to uint16 (values clipped to [0, 8] and scaled to the full uint16 range)\n- If an FCS file is provided, the raw values of all events are saved in an \"fcs_events\" feature table. Its metadata holds the main recording metadata and all FCS keywords.\n",
       "type": "converter_non_parallel",
       "executable_non_parallel": "converters/fcf_bd_converter.py",
       "meta_non_parallel": {
@@ -436,7 +436,7 @@
             ],
             "default": null,
             "title": "Fcs File Path",
-            "description": "Path to the FCS file of the same recording. If provided, all its events are saved as the \"fcs_events\" feature table, while its metadata is saved under in a \"fcs_metadata.json\" file next to the image \"zarr.json\". If None, the task will look for it in the same folder as input_path."
+            "description": "Path to the FCS file of the same recording. If provided, all its events are saved as the \"fcs_events\" feature table, with its metadata in the table metadata. Must be exported by BD FACSChorus. If None, the task will look for it in the same folder as input_path."
           },
           "zarr_name": {
             "anyOf": [
