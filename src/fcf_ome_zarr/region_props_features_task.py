@@ -5,7 +5,7 @@ import logging
 
 import numpy as np
 import pandas as pd
-from ngio import Roi, open_ome_zarr_container
+from ngio import open_ome_zarr_container
 from ngio.iterators import FeatureExtractorIterator
 from ngio.tables import FeatureTable
 from ngio.transforms import ZoomTransform
@@ -87,11 +87,10 @@ def bd_features(
 def region_props_features_func(
     image: np.ndarray,
     label: np.ndarray,
-    roi: Roi,
     channel_labels: list[str],
     pixel_size: tuple[float, float],
 ) -> dict:
-    """Extract region properties features from a label image within a ROI.
+    """Extract region properties features from a label image.
 
     Intensity features are computed for every channel of the image and named
     "<property>-<channel label>".
@@ -137,14 +136,6 @@ def region_props_features_func(
             props[f"{prop}-{channel_label}"] = props.pop(f"{prop}-{i}")
     props["axis_ratio"] = props["axis_minor_length"] / props["axis_major_length"]
     props.update(bd_features(image, label, channel_labels, pixel_size))
-    # Add some more metadata columns
-    # for example, the ROI name and timepoint
-    num_regions = len(props["label"])
-    props["region"] = [roi.get_name()] * num_regions
-
-    t_slice = roi.get("t")
-    if t_slice is not None and t_slice.start is not None:
-        props["time"] = [t_slice.start] * num_regions
     return props
 
 
@@ -207,11 +198,10 @@ def region_props_features_task(
     iterator = iterator.product(ome_zarr.get_roi_table(PROCESSING_ROI_TABLE))
 
     tables = []
-    for input_data, label_data, roi in iterator.iter_as_numpy():
+    for input_data, label_data, _ in iterator.iter_as_numpy():
         props = region_props_features_func(
             image=input_data,
             label=label_data,
-            roi=roi,
             channel_labels=image.channel_labels,
             pixel_size=(image.pixel_size.y, image.pixel_size.x),
         )
