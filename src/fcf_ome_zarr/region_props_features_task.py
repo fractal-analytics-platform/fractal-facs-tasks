@@ -1,4 +1,4 @@
-"""This is the Python module for my_task."""
+"""Measure the objects of a label image of a mosaic and save the features as a table."""
 
 import itertools
 import logging
@@ -148,23 +148,6 @@ def region_props_features_func(
     return props
 
 
-def join_tables(
-    tables: list[dict[str, list]], index_key: str = "label"
-) -> pd.DataFrame:
-    """Join a list of tables (dictionaries) into a single DataFrame."""
-    assert len(tables) >= 1, "At least one table is required"
-    out_dict = {}
-    for table in tables:
-        for key, value in table.items():
-            if key not in out_dict:
-                out_dict[key] = []
-            out_dict[key].extend(value)
-
-    df = pd.DataFrame(out_dict)
-    df = df.set_index(index_key)
-    return df
-
-
 @validate_call
 def region_props_features_task(
     *,
@@ -175,12 +158,10 @@ def region_props_features_task(
     output_table_name: str = "region_props_features",
     overwrite: bool = True,
 ) -> None:
-    """Extract region props. features from a OME-Zarr image and save them as a table.
+    """Measure the objects of a label image and save the features as a table.
 
-    This taks demostrates how to use the FeatureExtractorIterator to extract features.
-    We provide a separate utility package with some helper functions and classes to
-    streamline the development of measurement tasks. For more infos check:
-    /fractal-tasks-utils
+    Features include morphology, per-channel intensity and proxies of the BD
+    CellView image features, in physical units.
 
     Args:
         zarr_url (str): URL to the OME-Zarr container
@@ -191,86 +172,55 @@ def region_props_features_task(
     """
     logger.info(f"{zarr_url=}")
 
-    # Open the OME-Zarr container
     ome_zarr = open_ome_zarr_container(zarr_url)
     logger.info(f"{ome_zarr=}")
 
-    # Gete the image at the highest resolution available
-    image = ome_zarr.get_image()
-    logger.info(f"{image=}")
-
-    # Get the label image at the closest resolution to the image
-    # If the label image does't have an exact match in pixel size, we
-    # get the closest one (strict=False)
-    label_image = ome_zarr.get_label(
-        name=label_image_name, pixel_size=image.pixel_size, strict=False
-    )
-    logger.info(f"{label_image=}")
-
     if not overwrite and output_table_name in ome_zarr.list_tables():
-        # This is already checked in ome_zarr.add_table, but we check it here
-        # to fail early and avoid running the task unnecessarily
+        # Fail before the measurements, not when writing the table
         raise FileExistsError(
             f"Table {output_table_name} already exists. "
             "Set overwrite=True to overwrite it."
         )
 
-    # Some of the features in regionprops fail if the image is has singleton on z
-    # By setting the axes_order to yxc we ensure to squeeze the z dimension
-    # for 2D images. For 3D images, we keep the z dimension
-    axes_order = "yxc" if image.is_2d else "yxzc"
-
-    # Since the label image might be at a different resolution than the image,
-    # we need to rescale it to match the image resolution
-    label_zoom_transform = ZoomTransform(
-        input_image=label_image,
-        target_image=image,
-        order="nearest",
+    image = ome_zarr.get_image()
+    logger.info(f"{image=}")
+    label_image = ome_zarr.get_label(
+        name=label_image_name, pixel_size=image.pixel_size, strict=False
     )
+    logger.info(f"{label_image=}")
 
-    # Create an iterator to process the image and extract features
+    # Some regionprops features fail on a z singleton, so 2D images are read as yxc
+    axes_order = "yxc" if image.is_2d else "yxzc"
     iterator = FeatureExtractorIterator(
         input_image=image,
         input_label=label_image,
         axes_order=axes_order,
-        label_transforms=[label_zoom_transform],
-    )
-    # We can iterate by_zyx even in a 2D case by setting strict to False.
-    # This way, the iterator will return 3D images if the OME-Zarr contains 3D data,
-    # but return 2D images otherwise
-    iterator = iterator.by_zyx(strict=False)
+        # Match the label to the image resolution
+        label_transforms=[
+            ZoomTransform(input_image=label_image, target_image=image, order="nearest")
+        ],
+    ).by_zyx(strict=False)
 
     # Process the image one block of the processing ROI table at a time, to keep
     # memory bounded. Blocks hold whole FOVs and each label lies within a single
     # FOV, so no object is split between two blocks
     iterator = iterator.product(ome_zarr.get_roi_table(PROCESSING_ROI_TABLE))
-    #
-    # Core processing loop
-    #
+
     tables = []
     for input_data, label_data, roi in iterator.iter_as_numpy():
-        _table_dict = region_props_features_func(
+        props = region_props_features_func(
             image=input_data,
             label=label_data,
             roi=roi,
             channel_labels=image.channel_labels,
             pixel_size=(image.pixel_size.y, image.pixel_size.x),
         )
-        # Feature ExtractorIterator does not handle writing, so we collect
-        # the tables and write them at the end
-        tables.append(_table_dict)
+        tables.append(pd.DataFrame(props))
+    feature_df = pd.concat(tables).set_index("label")
 
-    # Convert the tables to a DataFrame
-    feature_df = join_tables(tables, index_key="label")
-
-    # Create a FeatureTable and add it to the OME-Zarr container
-    feature_table = FeatureTable(
-        table_data=feature_df, reference_label=label_image_name
-    )
-    # Save the DataFrame as a table in the OME-Zarr container
     ome_zarr.add_table(
         name=output_table_name,
-        table=feature_table,
+        table=FeatureTable(table_data=feature_df, reference_label=label_image_name),
         overwrite=overwrite,
         backend=TABLE_BACKEND,
     )
