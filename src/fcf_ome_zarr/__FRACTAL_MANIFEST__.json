@@ -494,7 +494,7 @@
         "Intensity",
         "Morphology"
       ],
-      "docs_info": "### Purpose\n- Makes region properties measurements on label images and stores them in the OME-Zarr format.\n\n### Outputs\n- A measurements table in the OME-Zarr format.",
+      "docs_info": "### Purpose\n- Measures the objects of a label image: morphology, per-channel intensity and proxies of the BD CellView image features.\n- Links each object to the FCS event of its FOV.\n\n### Outputs\n- A feature table with one row per object and its FCS event in the `event_index` column.\n- A `<output_table_name>_segmentation_errors` table listing the objects that are not within a single FOV, which arise from segmentation errors and are left out of the feature table.\n- With `strict` enabled, the task fails on any detected segmentation error instead of logging a warning.\n",
       "type": "parallel",
       "executable_parallel": "region_props_features_task.py",
       "meta_parallel": {
@@ -520,11 +520,17 @@
             "type": "string",
             "description": "Name for the output feature table."
           },
+          "strict": {
+            "default": false,
+            "title": "Strict",
+            "type": "boolean",
+            "description": "Whether to fail on segmentation errors instead of logging a warning. Defaults to False."
+          },
           "overwrite": {
             "default": true,
             "title": "Overwrite",
             "type": "boolean",
-            "description": "Whether to overwrite an existing feature table. Defaults to True."
+            "description": "Whether to overwrite existing tables. Defaults to True."
           }
         },
         "required": [

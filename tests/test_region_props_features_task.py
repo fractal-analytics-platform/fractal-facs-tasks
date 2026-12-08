@@ -1,20 +1,23 @@
 import itertools
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import pytest
-from ngio import open_ome_zarr_container
+from ngio import PixelSize, Roi, open_ome_zarr_container
 from skimage import measure
 
 from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
 from fcf_ome_zarr.region_props_features_task import (
     INTENSITY_PROPERTIES,
+    _LabelToEvent,
     region_props_features_task,
 )
 from fcf_ome_zarr.threshold_segmentation_task import threshold_segmentation_task
 
 LABEL_NAME = "LightLoss_Imaging_thresholded"
 TABLE_NAME = "region_props_features"
+ERRORS_TABLE_NAME = "region_props_features_segmentation_errors"
 
 
 @pytest.fixture(
@@ -127,6 +130,91 @@ def test_features_match_image(zarr_url: str, bd_channel_labels: tuple):
             assert row[f"centroid_weighted_delta-{channel}"] == pytest.approx(
                 np.linalg.norm(centroids[c] - region.centroid_local), rel=1e-4
             )
+
+
+@pytest.fixture
+def write_cells(convert_bd_s8: Callable[..., str], bd_s8_fcs_path: Path):
+    """Factory writing a "cells" label image into a new OME-Zarr, 2 x 2 FOVs.
+
+    FOV (y, x) extents: 0 -> [0:41, 0:104], 1 -> [0:73, 104:208],
+    2 -> [73:142, 0:104], 3 -> [73:146, 104:208]. Each FOV is its own block.
+    """
+
+    def _write_cells(label_img: np.ndarray) -> str:
+        zarr_url = convert_bd_s8(fcs_file_path=str(bd_s8_fcs_path))
+        label = open_ome_zarr_container(zarr_url).derive_label(name="cells")
+        label.set_array(label_img)
+        label.consolidate()
+        return zarr_url
+
+    return _write_cells
+
+
+def test_event_index(write_cells: Callable[[np.ndarray], str]):
+    """Each label is linked to the event of the FOV it lies in."""
+    label_img = np.zeros((146, 208), dtype=np.uint32)
+    label_img[10:20, 10:20] = 5
+    label_img[10:20, 150:160] = 3
+    label_img[100:110, 150:160] = 2
+    label_img[120:125, 120:125] = 7
+    zarr_url = write_cells(label_img)
+
+    region_props_features_task(zarr_url=zarr_url, label_image_name="cells")
+
+    ome_zarr = open_ome_zarr_container(zarr_url)
+    df = ome_zarr.get_feature_table(TABLE_NAME).dataframe
+    assert dict(zip(df.index, df["event_index"], strict=True)) == {
+        5: 0,
+        3: 1,
+        2: 3,
+        7: 3,
+    }
+    assert ome_zarr.get_feature_table(ERRORS_TABLE_NAME).dataframe.empty
+
+
+def test_segmentation_errors(
+    write_cells: Callable[[np.ndarray], str], caplog: pytest.LogCaptureFixture
+):
+    """Labels not within a single FOV are moved to the errors table."""
+    label_img = np.zeros((146, 208), dtype=np.uint32)
+    label_img[10:20, 150:160] = 5  # Within FOV 1
+    label_img[30:40, 100:110] = 1  # Across FOVs 0 and 1, and their blocks
+    label_img[30:50, 10:20] = 4  # In FOV 0 and the padding below it
+    label_img[45:50, 50:60] = 6  # Only in the padding below FOV 0
+    zarr_url = write_cells(label_img)
+
+    region_props_features_task(zarr_url=zarr_url, label_image_name="cells")
+
+    ome_zarr = open_ome_zarr_container(zarr_url)
+    df = ome_zarr.get_feature_table(TABLE_NAME).dataframe
+    assert df.index.tolist() == [5]
+    errors = ome_zarr.get_feature_table(ERRORS_TABLE_NAME).dataframe
+    assert errors.to_dict("index") == {
+        1: {"n_fovs": 2, "outside_fovs": False},
+        4: {"n_fovs": 1, "outside_fovs": True},
+        6: {"n_fovs": 0, "outside_fovs": True},
+    }
+    assert "3 labels of cells are not within a single FOV" in caplog.text
+
+    with pytest.raises(ValueError, match="not within a single FOV"):
+        region_props_features_task(
+            zarr_url=zarr_url, label_image_name="cells", strict=True
+        )
+
+
+def test_fov_across_blocks():
+    """A FOV sticking out of its block is rejected, not sliced."""
+    pixel_size = PixelSize(x=1.0, y=1.0, z=1.0)
+    fov = Roi.from_values(
+        slices={"y": slice(0, 10), "x": slice(5, 15)}, name="0", space="pixel"
+    )
+    block = Roi.from_values(
+        slices={"y": slice(0, 10), "x": slice(0, 10)}, name=None, space="pixel"
+    )
+    label_to_event = _LabelToEvent.from_rois([fov], pixel_size)
+
+    with pytest.raises(ValueError, match="not entirely within a block"):
+        label_to_event.add_block(np.zeros((10, 10), dtype=np.uint32), block)
 
 
 def test_no_overwrite(zarr_url: str):
