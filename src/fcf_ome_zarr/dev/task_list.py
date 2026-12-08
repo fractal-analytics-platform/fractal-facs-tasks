@@ -18,12 +18,6 @@ TASK_LIST = [
         docs_info="file:docs_info/threshold_segmentation_task.md",
     ),
     ParallelTask(
-        name="Label to Event",
-        executable="label_to_event_task.py",
-        category="Measurement",
-        docs_info="file:docs_info/label_to_event_task.md",
-    ),
-    ParallelTask(
         name="Invert Channel Around Background",
         executable="invert_channel_task.py",
         category="Image Processing",
