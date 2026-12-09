@@ -55,7 +55,6 @@ def run_converter(
         zarr_name=zarr_name,
         advanced_parameters=AdvancedBDConverterParameters(**advanced),
     )
-    assert result is not None
     zarr_url = Path(result["image_list_updates"][0]["zarr_url"])
     assert zarr_url.is_relative_to(tmp_path)
     return zarr_url
@@ -220,7 +219,6 @@ def test_converter_writes_image_inside_fake_plate(
             output=OutputParameters(fake_a_plate=True),
         ),
     )
-    assert result is not None
     # The plate is named after the TIFF folder by default
     # The test also checks if the folder name was properly sanitized
     plate_url = f"{sanitize_string(tiff_dir.name)}.ome.zarr"

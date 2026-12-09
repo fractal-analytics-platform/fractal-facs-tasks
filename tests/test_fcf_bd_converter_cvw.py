@@ -39,7 +39,6 @@ def test_cvw_input_matches_tiffs(tmp_path: Path, dataset: CvwDataset):
             output=OutputParameters(dtype="float32")
         ),
     )
-    assert result is not None
     zarr_url = result["image_list_updates"][0]["zarr_url"]
     ome_zarr = open_ome_zarr_container(zarr_url)
     image = ome_zarr.get_image()
@@ -73,7 +72,6 @@ def test_convert_first_n_events_skips_remaining_events(
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(convert_first_n_events=3),
     )
-    assert result is not None
     zarr_url = result["image_list_updates"][0]["zarr_url"]
     rois = open_ome_zarr_container(zarr_url).get_roi_table("FOV_ROI_table").rois()
 

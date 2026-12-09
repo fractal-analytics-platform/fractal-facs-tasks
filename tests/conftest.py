@@ -125,7 +125,6 @@ def convert_bd_s8(tmp_path: Path) -> Callable[..., str]:
             zarr_name=zarr_name,
             advanced_parameters=AdvancedBDConverterParameters(**advanced),
         )
-        assert result is not None
         return result["image_list_updates"][0]["zarr_url"]
 
     return _convert
