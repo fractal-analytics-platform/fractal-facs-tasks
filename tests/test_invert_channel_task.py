@@ -23,6 +23,7 @@ from fcf_ome_zarr.invert_channel_task import (
     invert,
     invert_channel_task,
 )
+from tests.example_data import BD_S8_FCS_PATH
 
 CHANNEL = "LightLoss_Imaging"
 
@@ -31,11 +32,10 @@ CHANNEL = "LightLoss_Imaging"
 def zarr_url(
     request: pytest.FixtureRequest,
     convert_bd_s8: Callable[..., str],
-    bd_s8_fcs_path: Path,
 ) -> str:
     """OME-Zarr produced by the BD converter from the example data."""
     return convert_bd_s8(
-        fcs_file_path=str(bd_s8_fcs_path),
+        fcs_file_path=str(BD_S8_FCS_PATH),
         output=OutputParameters(dtype=request.param),
     )
 

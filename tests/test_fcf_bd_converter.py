@@ -31,7 +31,18 @@ from fcf_ome_zarr.converters.utils import (
 from fcf_ome_zarr.fcs import FcsEventsTable
 from fcf_ome_zarr.histogram import FovHistogram
 from fcf_ome_zarr.utils import sanitize_string
-from tests.conftest import EXAMPLE_MOSAIC, ExampleBDDataset
+from tests.example_data import (
+    BD_CHANNEL_LABELS,
+    EXAMPLE_BD_DATASETS,
+    EXAMPLE_MOSAIC,
+    ExampleBDDataset,
+)
+
+
+@pytest.fixture(params=list(EXAMPLE_BD_DATASETS))
+def example_bd_dataset(request: pytest.FixtureRequest) -> ExampleBDDataset:
+    """Each example dataset (BD S8 and BD A8) in turn."""
+    return EXAMPLE_BD_DATASETS[request.param]
 
 
 def run_converter(
@@ -336,13 +347,12 @@ def test_windows_are_percentiles_of_fov_pixels(
 def test_converter_writes_channel_metadata(
     tmp_path: Path,
     example_bd_dataset: ExampleBDDataset,
-    bd_channel_labels: tuple[str, ...],
 ):
     image = open_ome_zarr_container(
         run_converter(tmp_path, example_bd_dataset.tiff_dir)
     ).get_image()
 
-    assert tuple(image.channel_labels) == bd_channel_labels
+    assert tuple(image.channel_labels) == BD_CHANNEL_LABELS
     data = image.get_as_numpy()
     for c, channel in enumerate(image.channels_meta.channels):
         window = channel.channel_visualisation

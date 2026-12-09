@@ -1,5 +1,4 @@
 from collections.abc import Callable
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,6 +13,7 @@ from fcf_ome_zarr.threshold_segmentation_task import (
     segment_cell,
     threshold_segmentation_task,
 )
+from tests.example_data import BD_S8_FCS_PATH
 
 LABEL_NAME = "LightLoss_Imaging_thresholded"
 
@@ -28,11 +28,10 @@ CELL = 0.1
 def zarr_url(
     request: pytest.FixtureRequest,
     convert_bd_s8: Callable[..., str],
-    bd_s8_fcs_path: Path,
 ):
     """OME-Zarr produced by the BD converter from the example data."""
     return convert_bd_s8(
-        fcs_file_path=str(bd_s8_fcs_path),
+        fcs_file_path=str(BD_S8_FCS_PATH),
         output=OutputParameters(add_z_singleton=request.param),
     )
 

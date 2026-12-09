@@ -10,6 +10,7 @@ from fcf_ome_zarr.converters.mosaic import (
     read_tiff_metadata,
 )
 from fcf_ome_zarr.converters.utils import MosaicParameters
+from tests.example_data import BD_CHANNEL_LABELS, BD_S8_TIFF_DIR
 
 
 def make_layout(
@@ -223,16 +224,14 @@ def test_roi_covers_actual_image_extent():
     assert (slices["x"].start, slices["x"].length) == (20.0, 12.0)
 
 
-def test_read_tiff_metadata_reads_shapes_and_metadata(
-    bd_s8_tiff_dir: Path, bd_channel_labels: tuple[str, ...]
-):
-    tif_paths = sorted(bd_s8_tiff_dir.rglob("*.tif*"))
+def test_read_tiff_metadata_reads_shapes_and_metadata():
+    tif_paths = sorted(BD_S8_TIFF_DIR.rglob("*.tif*"))
     metadata = read_tiff_metadata(tif_paths)
 
     # NOTE: this is hardcoding params from the example data.
     # If the data is changed this should be updated.
     assert metadata.shapes == ((41, 104), (73, 104), (69, 104), (73, 104))
-    assert metadata.channel_labels == bd_channel_labels
+    assert metadata.channel_labels == BD_CHANNEL_LABELS
     # 60 µm / 104 px in x, y/x anisotropy of 1.2 from the resolution tags
     assert metadata.pixel_size == pytest.approx((60 / 104 / 1.2, 60 / 104))
 
