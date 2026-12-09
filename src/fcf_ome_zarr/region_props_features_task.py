@@ -1,18 +1,26 @@
-"""This is the Python module for my_task."""
+"""Measure the objects of a label image of a mosaic and save the features as a table."""
 
 import itertools
 import logging
+import math
+from dataclasses import dataclass, field
+from typing import Self
 
 import numpy as np
-import pandas as pd
-from ngio import Roi, open_ome_zarr_container
+import polars as pl
+from ngio import PixelSize, Roi, open_ome_zarr_container
 from ngio.iterators import FeatureExtractorIterator
 from ngio.tables import FeatureTable
 from ngio.transforms import ZoomTransform
 from pydantic import validate_call
 from skimage import measure
 
-from fcf_ome_zarr.constants import PROCESSING_ROI_TABLE, TABLE_BACKEND
+from fcf_ome_zarr.constants import (
+    EVENT_INDEX_KEY,
+    FOV_ROI_TABLE,
+    PROCESSING_ROI_TABLE,
+    TABLE_BACKEND,
+)
 
 logger = logging.getLogger("region_props_features_task")
 
@@ -87,11 +95,10 @@ def bd_features(
 def region_props_features_func(
     image: np.ndarray,
     label: np.ndarray,
-    roi: Roi,
     channel_labels: list[str],
     pixel_size: tuple[float, float],
 ) -> dict:
-    """Extract region properties features from a label image within a ROI.
+    """Extract region properties features from a label image.
 
     Intensity features are computed for every channel of the image and named
     "<property>-<channel label>".
@@ -137,32 +144,120 @@ def region_props_features_func(
             props[f"{prop}-{channel_label}"] = props.pop(f"{prop}-{i}")
     props["axis_ratio"] = props["axis_minor_length"] / props["axis_major_length"]
     props.update(bd_features(image, label, channel_labels, pixel_size))
-    # Add some more metadata columns
-    # for example, the ROI name and timepoint
-    num_regions = len(props["label"])
-    props["region"] = [roi.get_name()] * num_regions
-
-    t_slice = roi.get("t")
-    if t_slice is not None and t_slice.start is not None:
-        props["time"] = [t_slice.start] * num_regions
     return props
 
 
-def join_tables(
-    tables: list[dict[str, list]], index_key: str = "label"
-) -> pd.DataFrame:
-    """Join a list of tables (dictionaries) into a single DataFrame."""
-    assert len(tables) >= 1, "At least one table is required"
-    out_dict = {}
-    for table in tables:
-        for key, value in table.items():
-            if key not in out_dict:
-                out_dict[key] = []
-            out_dict[key].extend(value)
+def _pixel_bounds(roi: Roi, pixel_size: PixelSize) -> dict[str, int]:
+    """Whole-pixel yx bounds of a ROI, e.g. {"y_start": 0, "y_stop": 73, ...}.
 
-    df = pd.DataFrame(out_dict)
-    df = df.set_index(index_key)
-    return df
+    Rounded outwards, as ngio does when reading a ROI.
+    """
+    roi_px = roi.to_slicing_dict(pixel_size)
+    bounds = {}
+    for a in "yx":
+        bounds[f"{a}_start"] = math.floor(roi_px[a].start)
+        bounds[f"{a}_stop"] = math.ceil(roi_px[a].stop)
+    return bounds
+
+
+@dataclass
+class _LabelToEvent:
+    """Link each label to the FCS event of its FOV, one block at a time.
+
+    Call `add_block` for every block, then read the results:
+    - `event_indices`: the event of each label lying within a single FOV
+    - `errors`: the other labels, which touch several FOVs or the padding
+    """
+
+    # FCS event and pixel bounds (y_start, y_stop, x_start, x_stop) of each FOV
+    fovs: pl.DataFrame
+    pixel_size: PixelSize
+    # Events of the FOVs each label touches, possibly more than one
+    label_events: dict[int, set[int]] = field(default_factory=dict)
+    # Labels with pixels in the padding between FOVs
+    labels_in_padding: set[int] = field(default_factory=set)
+
+    @classmethod
+    def from_rois(cls, fov_rois: list[Roi], pixel_size: PixelSize) -> Self:
+        """Collect the FCS event and pixel bounds of each FOV."""
+        fovs = pl.DataFrame(
+            [
+                # FOV names are the FCS event index
+                {EVENT_INDEX_KEY: int(roi.get_name()), **_pixel_bounds(roi, pixel_size)}
+                for roi in fov_rois
+            ]
+        )
+        return cls(fovs=fovs, pixel_size=pixel_size)
+
+    def add_block(self, label: np.ndarray, block: Roi) -> np.ndarray:
+        """Record the FOVs and padding touched by the labels of one block.
+
+        `label` has yx as its first two axes. Returns the yx mask of the FOV
+        pixels of the block.
+        """
+        b = _pixel_bounds(block, self.pixel_size)
+        overlaps = (
+            (pl.col("y_start") < b["y_stop"])
+            & (pl.col("y_stop") > b["y_start"])
+            & (pl.col("x_start") < b["x_stop"])
+            & (pl.col("x_stop") > b["x_start"])
+        )
+        inside = (
+            (pl.col("y_start") >= b["y_start"])
+            & (pl.col("y_stop") <= b["y_stop"])
+            & (pl.col("x_start") >= b["x_start"])
+            & (pl.col("x_stop") <= b["x_stop"])
+        )
+        partial = self.fovs.filter(overlaps & ~inside)[EVENT_INDEX_KEY].to_list()
+        if partial:
+            raise ValueError(
+                f"FOVs {partial} are not entirely within a block of the "
+                f"{PROCESSING_ROI_TABLE}."
+            )
+
+        in_fov = np.zeros(label.shape[:2], dtype=bool)
+        for fov in self.fovs.filter(inside).iter_rows(named=True):
+            y = slice(fov["y_start"] - b["y_start"], fov["y_stop"] - b["y_start"])
+            x = slice(fov["x_start"] - b["x_start"], fov["x_stop"] - b["x_start"])
+            in_fov[y, x] = True
+            for label_id in np.unique(label[y, x]).tolist():
+                if label_id > 0:
+                    self.label_events.setdefault(label_id, set()).add(
+                        fov[EVENT_INDEX_KEY]
+                    )
+        outside = label[~in_fov]
+        self.labels_in_padding.update(np.unique(outside[outside > 0]).tolist())
+        return in_fov
+
+    def _valid(self) -> dict[int, int]:
+        """Event of each label lying within a single FOV."""
+        return {
+            label_id: next(iter(events))
+            for label_id, events in self.label_events.items()
+            if len(events) == 1 and label_id not in self.labels_in_padding
+        }
+
+    def event_indices(self) -> pl.DataFrame:
+        """Event of each label lying within a single FOV."""
+        valid = self._valid()
+        return pl.DataFrame(
+            {"label": list(valid), EVENT_INDEX_KEY: list(valid.values())},
+            schema={"label": pl.Int64, EVENT_INDEX_KEY: pl.Int64},
+        )
+
+    def errors(self) -> pl.DataFrame:
+        """Labels touching several FOVs or the padding."""
+        labels = sorted(
+            (self.label_events.keys() | self.labels_in_padding) - self._valid().keys()
+        )
+        return pl.DataFrame(
+            {
+                "label": labels,
+                "n_fovs": [len(self.label_events.get(i, ())) for i in labels],
+                "outside_fovs": [i in self.labels_in_padding for i in labels],
+            },
+            schema={"label": pl.Int64, "n_fovs": pl.Int64, "outside_fovs": pl.Boolean},
+        )
 
 
 @validate_call
@@ -173,108 +268,112 @@ def region_props_features_task(
     # Input parameters
     label_image_name: str,
     output_table_name: str = "region_props_features",
+    strict: bool = False,
     overwrite: bool = True,
 ) -> None:
-    """Extract region props. features from a OME-Zarr image and save them as a table.
+    """Measure the objects of a label image and save the features as a table.
 
-    This taks demostrates how to use the FeatureExtractorIterator to extract features.
-    We provide a separate utility package with some helper functions and classes to
-    streamline the development of measurement tasks. For more infos check:
-    /fractal-tasks-utils
+    Features include morphology, per-channel intensity and proxies of the BD
+    CellView image features, in physical units. Each object is linked to the
+    FCS event of its FOV in the "event_index" column.
+
+    Objects that are not within a single FOV are segmentation errors: they are
+    left out of the feature table and listed in the
+    "<output_table_name>_segmentation_errors" table.
 
     Args:
         zarr_url (str): URL to the OME-Zarr container
         label_image_name (str): Name of the label image to analyze.
         output_table_name (str): Name for the output feature table.
-        overwrite (bool): Whether to overwrite an existing feature table.
+        strict (bool): Whether to fail on segmentation errors instead of
+            logging a warning. Defaults to False.
+        overwrite (bool): Whether to overwrite existing tables.
             Defaults to True.
     """
     logger.info(f"{zarr_url=}")
 
-    # Open the OME-Zarr container
     ome_zarr = open_ome_zarr_container(zarr_url)
     logger.info(f"{ome_zarr=}")
 
-    # Gete the image at the highest resolution available
+    errors_table_name = f"{output_table_name}_segmentation_errors"
+    for table_name in (output_table_name, errors_table_name):
+        if not overwrite and table_name in ome_zarr.list_tables():
+            # Fail before the measurements, not when writing the table
+            raise FileExistsError(
+                f"Table {table_name} already exists. "
+                "Set overwrite=True to overwrite it."
+            )
+
     image = ome_zarr.get_image()
     logger.info(f"{image=}")
-
-    # Get the label image at the closest resolution to the image
-    # If the label image does't have an exact match in pixel size, we
-    # get the closest one (strict=False)
     label_image = ome_zarr.get_label(
         name=label_image_name, pixel_size=image.pixel_size, strict=False
     )
     logger.info(f"{label_image=}")
 
-    if not overwrite and output_table_name in ome_zarr.list_tables():
-        # This is already checked in ome_zarr.add_table, but we check it here
-        # to fail early and avoid running the task unnecessarily
-        raise FileExistsError(
-            f"Table {output_table_name} already exists. "
-            "Set overwrite=True to overwrite it."
-        )
-
-    # Some of the features in regionprops fail if the image is has singleton on z
-    # By setting the axes_order to yxc we ensure to squeeze the z dimension
-    # for 2D images. For 3D images, we keep the z dimension
+    # Some regionprops features fail on a z singleton, so 2D images are read as yxc
     axes_order = "yxc" if image.is_2d else "yxzc"
-
-    # Since the label image might be at a different resolution than the image,
-    # we need to rescale it to match the image resolution
-    label_zoom_transform = ZoomTransform(
-        input_image=label_image,
-        target_image=image,
-        order="nearest",
-    )
-
-    # Create an iterator to process the image and extract features
     iterator = FeatureExtractorIterator(
         input_image=image,
         input_label=label_image,
         axes_order=axes_order,
-        label_transforms=[label_zoom_transform],
-    )
-    # We can iterate by_zyx even in a 2D case by setting strict to False.
-    # This way, the iterator will return 3D images if the OME-Zarr contains 3D data,
-    # but return 2D images otherwise
-    iterator = iterator.by_zyx(strict=False)
+        # Match the label to the image resolution
+        label_transforms=[
+            ZoomTransform(input_image=label_image, target_image=image, order="nearest")
+        ],
+    ).by_zyx(strict=False)
 
     # Process the image one block of the processing ROI table at a time, to keep
-    # memory bounded. Blocks hold whole FOVs and each label lies within a single
-    # FOV, so no object is split between two blocks
+    # memory bounded. Blocks hold whole FOVs, so only objects that are not within
+    # a single FOV can be split between blocks
     iterator = iterator.product(ome_zarr.get_roi_table(PROCESSING_ROI_TABLE))
-    #
-    # Core processing loop
-    #
+
+    label_to_event = _LabelToEvent.from_rois(
+        ome_zarr.get_generic_roi_table(name=FOV_ROI_TABLE).rois(), image.pixel_size
+    )
     tables = []
-    for input_data, label_data, roi in iterator.iter_as_numpy():
-        _table_dict = region_props_features_func(
+    for input_data, label_data, block in iterator.iter_as_numpy():
+        in_fov = label_to_event.add_block(label_data[..., 0], block)
+        # Measure only the FOV pixels: the padding holds no data, and objects
+        # in it are segmentation errors, dropped below
+        in_fov = np.expand_dims(in_fov, tuple(range(2, label_data.ndim)))
+        props = region_props_features_func(
             image=input_data,
-            label=label_data,
-            roi=roi,
+            label=np.where(in_fov, label_data, 0),
             channel_labels=image.channel_labels,
             pixel_size=(image.pixel_size.y, image.pixel_size.x),
         )
-        # Feature ExtractorIterator does not handle writing, so we collect
-        # the tables and write them at the end
-        tables.append(_table_dict)
+        tables.append(pl.DataFrame(props))
 
-    # Convert the tables to a DataFrame
-    feature_df = join_tables(tables, index_key="label")
+    errors_df = label_to_event.errors()
+    if errors_df.height > 0:
+        message = (
+            f"{errors_df.height} labels of {label_image_name} are not within a "
+            "single FOV."
+        )
+        if strict:
+            raise ValueError(message)
+        logger.warning(f"{message} They are listed in the table {errors_table_name}.")
 
-    # Create a FeatureTable and add it to the OME-Zarr container
-    feature_table = FeatureTable(
-        table_data=feature_df, reference_label=label_image_name
+    # The inner join drops the errors, including the objects split between
+    # blocks, which appear once per block
+    feature_df = (
+        pl.concat(tables, how="diagonal_relaxed")
+        .with_columns(pl.col("label").cast(pl.Int64))
+        .join(label_to_event.event_indices(), on="label", how="inner")
     )
-    # Save the DataFrame as a table in the OME-Zarr container
-    ome_zarr.add_table(
-        name=output_table_name,
-        table=feature_table,
-        overwrite=overwrite,
-        backend=TABLE_BACKEND,
-    )
-    logger.info(f"Feature table {output_table_name} added to OME-Zarr container.")
+
+    for table_name, df in (
+        (output_table_name, feature_df),
+        (errors_table_name, errors_df),
+    ):
+        ome_zarr.add_table(
+            name=table_name,
+            table=FeatureTable(table_data=df, reference_label=label_image_name),
+            overwrite=overwrite,
+            backend=TABLE_BACKEND,
+        )
+    logger.info(f"Tables {output_table_name} and {errors_table_name} written.")
     return None
 
 
