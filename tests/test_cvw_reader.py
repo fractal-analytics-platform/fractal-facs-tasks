@@ -1,4 +1,6 @@
-"""Tests of the `.cvw` reader on local recordings, see `tests/local_data.py`."""
+"""Tests of the `.cvw` reader, mostly on local recordings, see `tests/local_data.py`."""
+
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,8 +14,6 @@ from tests.local_data import (
     read_tiff,
     relative_error,
 )
-
-pytestmark = pytest.mark.local_data
 
 CHANNEL_NAMES = (
     "LightLoss (Imaging)",
@@ -37,6 +37,7 @@ def cvw(dataset: CvwDataset) -> CvwFile:
     return CvwFile(dataset.cvw_path)
 
 
+@pytest.mark.local_data
 def test_parses_header_and_metadata(dataset: CvwDataset, cvw: CvwFile):
     assert cvw.n_columns == dataset.n_columns
     assert len(cvw.event_numbers) == cvw.n_events
@@ -46,6 +47,7 @@ def test_parses_header_and_metadata(dataset: CvwDataset, cvw: CvwFile):
     assert cvw.pixel_size == pytest.approx((60 / 104 / 1.2, 60 / 104))
 
 
+@pytest.mark.local_data
 def test_reconstruction_matches_tiff(dataset: CvwDataset, cvw: CvwFile):
     for event, tiff_path in compared_events(dataset.tiff_dir):
         expected = read_tiff(tiff_path)
@@ -56,3 +58,26 @@ def test_reconstruction_matches_tiff(dataset: CvwDataset, cvw: CvwFile):
         assert image.dtype == np.float32
         error = relative_error(image, expected)
         assert error <= MAX_RELATIVE_ERROR, f"event {event}: relative error {error}"
+
+
+@pytest.mark.local_data
+def test_missing_pixel_aspect_ratio_raises(cvw: CvwFile):
+    del cvw.metadata["lasers"][0]["pixelAspectRatio"]
+    with pytest.raises(ValueError, match="pixelAspectRatio"):
+        _ = cvw.pixel_size
+
+
+@pytest.mark.local_data
+def test_footer_mismatch_raises(cvw: CvwFile):
+    # The file is read-only, so mismatch the in-memory index instead
+    cvw._index = cvw._index.copy()
+    cvw._index["event_number"][0] += 1
+    with pytest.raises(ValueError, match="footer does not match"):
+        cvw.raw_waveform(0)
+
+
+def test_bad_magic_raises(tmp_path: Path):
+    path = tmp_path / "fake.cvw"
+    path.write_bytes(b"NOTACVW!" + bytes(100))
+    with pytest.raises(ValueError, match="bad magic"):
+        CvwFile(path)
