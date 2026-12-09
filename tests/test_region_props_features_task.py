@@ -1,19 +1,29 @@
 import itertools
 from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import pytest
 from ngio import PixelSize, Roi, open_ome_zarr_container
 from skimage import measure
 
-from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
+from fcf_ome_zarr.converters.utils import (
+    AdvancedBDConverterParameters,
+    MosaicParameters,
+    OutputParameters,
+)
 from fcf_ome_zarr.region_props_features_task import (
     INTENSITY_PROPERTIES,
     _LabelToEvent,
     region_props_features_task,
 )
 from fcf_ome_zarr.threshold_segmentation_task import threshold_segmentation_task
-from tests.example_data import BD_CHANNEL_LABELS, BD_S8_FCS_PATH
+from tests.example_data import (
+    BD_CHANNEL_LABELS,
+    BD_S8_FCS_PATH,
+    EXAMPLE_MOSAIC,
+    convert_bd_s8,
+)
 
 LABEL_NAME = "LightLoss_Imaging_thresholded"
 TABLE_NAME = "region_props_features"
@@ -22,16 +32,20 @@ ERRORS_TABLE_NAME = "region_props_features_segmentation_errors"
 
 @pytest.fixture(
     params=[
-        {},
-        {"output": OutputParameters(add_z_singleton=True)},
+        AdvancedBDConverterParameters(mosaic=EXAMPLE_MOSAIC),
+        AdvancedBDConverterParameters(
+            mosaic=EXAMPLE_MOSAIC, output=OutputParameters(add_z_singleton=True)
+        ),
         # Chunks of 2 x 1 tiles: several FOVs per block, and several blocks
-        {"mosaic": MosaicParameters(layout="row", target_chunk_size=150)},
+        AdvancedBDConverterParameters(
+            mosaic=MosaicParameters(layout="row", target_chunk_size=150)
+        ),
     ],
     ids=["yx", "z_singleton", "two_fovs_per_chunk"],
 )
-def zarr_url(request: pytest.FixtureRequest, convert_bd_s8: Callable[..., str]):
+def zarr_url(request: pytest.FixtureRequest, tmp_path: Path) -> str:
     """OME-Zarr from the BD converter, segmented by the threshold segmentation."""
-    zarr_url = convert_bd_s8(**request.param)
+    zarr_url = convert_bd_s8(tmp_path, advanced_parameters=request.param)
     threshold_segmentation_task(zarr_url=zarr_url)
     return zarr_url
 
@@ -133,7 +147,7 @@ def test_features_match_image(zarr_url: str):
 
 
 @pytest.fixture
-def write_cells(convert_bd_s8: Callable[..., str]):
+def write_cells(tmp_path: Path) -> Callable[[np.ndarray], str]:
     """Factory writing a "cells" label image into a new OME-Zarr, 2 x 2 FOVs.
 
     FOV (y, x) extents: 0 -> [0:41, 0:104], 1 -> [0:73, 104:208],
@@ -141,7 +155,11 @@ def write_cells(convert_bd_s8: Callable[..., str]):
     """
 
     def _write_cells(label_img: np.ndarray) -> str:
-        zarr_url = convert_bd_s8(fcs_file_path=str(BD_S8_FCS_PATH))
+        zarr_url = convert_bd_s8(
+            tmp_path,
+            fcs_file_path=BD_S8_FCS_PATH,
+            advanced_parameters=AdvancedBDConverterParameters(mosaic=EXAMPLE_MOSAIC),
+        )
         label = open_ome_zarr_container(zarr_url).derive_label(name="cells")
         label.set_array(label_img)
         label.consolidate()

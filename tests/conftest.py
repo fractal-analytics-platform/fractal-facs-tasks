@@ -6,34 +6,7 @@ import numpy as np
 import pytest
 import tifffile
 
-from fcf_ome_zarr.converters.fcf_bd_converter import fcf_bd_converter
-from fcf_ome_zarr.converters.utils import AdvancedBDConverterParameters
-from tests.example_data import BD_S8_TIFF_DIR, EXAMPLE_MOSAIC
-
-
-@pytest.fixture
-def convert_bd_s8(tmp_path: Path) -> Callable[..., str]:
-    """Factory converting the S8 example TIFFs without a plate.
-
-    Keyword arguments other than `fcs_file_path` and `zarr_name` are advanced
-    parameters (e.g. `mosaic`, `output`). `EXAMPLE_MOSAIC` is used unless
-    `mosaic` is given. Returns the zarr url.
-    """
-
-    def _convert(
-        *, fcs_file_path: str | None = None, zarr_name: str | None = None, **advanced
-    ) -> str:
-        advanced.setdefault("mosaic", EXAMPLE_MOSAIC)
-        result = fcf_bd_converter(
-            input_path=str(BD_S8_TIFF_DIR),
-            zarr_dir=str(tmp_path),
-            fcs_file_path=fcs_file_path,
-            zarr_name=zarr_name,
-            advanced_parameters=AdvancedBDConverterParameters(**advanced),
-        )
-        return result["image_list_updates"][0]["zarr_url"]
-
-    return _convert
+from tests.example_data import BD_S8_TIFF_DIR
 
 
 @pytest.fixture

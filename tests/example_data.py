@@ -4,7 +4,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fcf_ome_zarr.converters.utils import MosaicParameters
+from fcf_ome_zarr.converters.fcf_bd_converter import fcf_bd_converter
+from fcf_ome_zarr.converters.utils import (
+    AdvancedBDConverterParameters,
+    MosaicParameters,
+)
 from fcf_ome_zarr.fcs import BdRecordingMeta
 
 BD_S8_DIR = Path(__file__).parent / "example_data" / "BD_S8"
@@ -91,3 +95,19 @@ EXAMPLE_BD_DATASETS = {
         ),
     ),
 }
+
+
+def convert_bd_s8(
+    zarr_dir: Path,
+    *,
+    fcs_file_path: Path | None = None,
+    advanced_parameters: AdvancedBDConverterParameters | None = None,
+) -> str:
+    """Convert the S8 example TIFFs and return the zarr url."""
+    result = fcf_bd_converter(
+        input_path=str(BD_S8_TIFF_DIR),
+        zarr_dir=str(zarr_dir),
+        fcs_file_path=None if fcs_file_path is None else str(fcs_file_path),
+        advanced_parameters=advanced_parameters or AdvancedBDConverterParameters(),
+    )
+    return result["image_list_updates"][0]["zarr_url"]

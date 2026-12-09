@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -6,14 +6,17 @@ from ngio import open_ome_zarr_container
 from ngio.utils import NgioValueError
 from skimage.draw import disk
 
-from fcf_ome_zarr.converters.utils import OutputParameters
+from fcf_ome_zarr.converters.utils import (
+    AdvancedBDConverterParameters,
+    OutputParameters,
+)
 from fcf_ome_zarr.threshold_segmentation_task import (
     DEFAULT_CHANNEL,
     FOV_ROI_TABLE,
     segment_cell,
     threshold_segmentation_task,
 )
-from tests.example_data import BD_S8_FCS_PATH
+from tests.example_data import BD_S8_FCS_PATH, convert_bd_s8
 
 LABEL_NAME = "LightLoss_Imaging_thresholded"
 
@@ -25,14 +28,14 @@ CELL = 0.1
 
 
 @pytest.fixture(params=[False, True], ids=["yx", "z_singleton"])
-def zarr_url(
-    request: pytest.FixtureRequest,
-    convert_bd_s8: Callable[..., str],
-):
+def zarr_url(request: pytest.FixtureRequest, tmp_path: Path) -> str:
     """OME-Zarr produced by the BD converter from the example data."""
     return convert_bd_s8(
-        fcs_file_path=str(BD_S8_FCS_PATH),
-        output=OutputParameters(add_z_singleton=request.param),
+        tmp_path,
+        fcs_file_path=BD_S8_FCS_PATH,
+        advanced_parameters=AdvancedBDConverterParameters(
+            output=OutputParameters(add_z_singleton=request.param),
+        ),
     )
 
 

@@ -45,41 +45,19 @@ def example_bd_dataset(request: pytest.FixtureRequest) -> ExampleBDDataset:
     return EXAMPLE_BD_DATASETS[request.param]
 
 
-def run_converter(
-    tmp_path: Path,
-    tiff_dir: Path,
-    *,
-    fcs_file_path: str | None = None,
-    zarr_name: str | None = None,
-    **advanced,
-) -> Path:
-    """Run the converter without a plate and return the mosaic zarr url.
-
-    Other keyword arguments are advanced parameters (e.g. `mosaic`, `output`).
-    `EXAMPLE_MOSAIC` is used unless `mosaic` is given.
-    """
-    advanced.setdefault("mosaic", EXAMPLE_MOSAIC)
-    result = fcf_bd_converter(
-        input_path=str(tiff_dir),
-        zarr_dir=str(tmp_path),
-        fcs_file_path=fcs_file_path,
-        zarr_name=zarr_name,
-        advanced_parameters=AdvancedBDConverterParameters(**advanced),
-    )
-    zarr_url = Path(result["image_list_updates"][0]["zarr_url"])
-    assert zarr_url.is_relative_to(tmp_path)
-    return zarr_url
-
-
 @pytest.mark.parametrize("add_z_singleton", [True, False])
 def test_converter_writes_mosaic_image(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset, add_z_singleton: bool
 ):
-    zarr_url = run_converter(
-        tmp_path,
-        example_bd_dataset.tiff_dir,
-        output=OutputParameters(add_z_singleton=add_z_singleton),
+    result = fcf_bd_converter(
+        input_path=str(example_bd_dataset.tiff_dir),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(
+            mosaic=EXAMPLE_MOSAIC,
+            output=OutputParameters(add_z_singleton=add_z_singleton),
+        ),
     )
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
     image = open_ome_zarr_container(zarr_url).get_image()
 
     # 4 tiles in a 2 x 2 grid
@@ -114,11 +92,14 @@ def large_tiff_dir(tmp_path: Path, make_tiff: Callable[..., Path]) -> Path:
 def test_without_sharding_chunks_hold_whole_images(
     tmp_path: Path, large_tiff_dir: Path, layout: MosaicLayoutType
 ):
-    zarr_url = run_converter(
-        tmp_path,
-        large_tiff_dir,
-        mosaic=MosaicParameters(layout=layout, target_chunk_size=1000),
+    result = fcf_bd_converter(
+        input_path=str(large_tiff_dir),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(
+            mosaic=MosaicParameters(layout=layout, target_chunk_size=1000),
+        ),
     )
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
     array = open_ome_zarr_container(zarr_url).get_image().zarr_array
 
     # Images are 200 x 300 px. Row: 5 x 3.3 tiles, rounded to 5 x 3 tiles.
@@ -134,14 +115,17 @@ def test_without_sharding_chunks_hold_whole_images(
 def test_with_sharding_shards_are_n_by_n_chunks(
     tmp_path: Path, large_tiff_dir: Path, layout: MosaicLayoutType
 ):
-    zarr_url = run_converter(
-        tmp_path,
-        large_tiff_dir,
-        mosaic=MosaicParameters(
-            layout=layout, target_chunk_size=1000, chunks_per_shard=2
+    result = fcf_bd_converter(
+        input_path=str(large_tiff_dir),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(
+            mosaic=MosaicParameters(
+                layout=layout, target_chunk_size=1000, chunks_per_shard=2
+            ),
+            output=OutputParameters(add_z_singleton=True),
         ),
-        output=OutputParameters(add_z_singleton=True),
     )
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
     array = open_ome_zarr_container(zarr_url).get_image().zarr_array
 
     # 2 x 2 chunks of 1000 x 900 px, each shard holds a single channel
@@ -165,12 +149,15 @@ def test_fov_rois_match_source_tiff_pages(
     add_z_singleton: bool,
     mosaic: MosaicParameters,
 ):
-    zarr_url = run_converter(
-        tmp_path,
-        example_bd_dataset.tiff_dir,
-        mosaic=mosaic,
-        output=OutputParameters(add_z_singleton=add_z_singleton, dtype="float32"),
+    result = fcf_bd_converter(
+        input_path=str(example_bd_dataset.tiff_dir),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(
+            mosaic=mosaic,
+            output=OutputParameters(add_z_singleton=add_z_singleton, dtype="float32"),
+        ),
     )
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
     ome_zarr = open_ome_zarr_container(zarr_url)
     image = ome_zarr.get_image()
     rois = ome_zarr.get_roi_table("FOV_ROI_table").rois()
@@ -202,9 +189,14 @@ def test_fov_rois_match_source_tiff_pages(
 def test_uint16_output_scales_0_to_8_to_full_range(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset
 ):
-    zarr_url = run_converter(
-        tmp_path, example_bd_dataset.tiff_dir, output=OutputParameters(dtype="uint16")
+    result = fcf_bd_converter(
+        input_path=str(example_bd_dataset.tiff_dir),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(
+            output=OutputParameters(dtype="uint16")
+        ),
     )
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
     ome_zarr = open_ome_zarr_container(zarr_url)
     image = ome_zarr.get_image()
     assert image.dtype == "uint16"
@@ -249,18 +241,26 @@ def test_converter_writes_image_inside_fake_plate(
 def test_zarr_name_sets_output_name(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset, zarr_name: str | None
 ):
-    zarr_url = run_converter(tmp_path, example_bd_dataset.tiff_dir, zarr_name=zarr_name)
+    result = fcf_bd_converter(
+        input_path=str(example_bd_dataset.tiff_dir),
+        zarr_dir=str(tmp_path),
+        zarr_name=zarr_name,
+    )
 
     expected_name = zarr_name or sanitize_string(example_bd_dataset.tiff_dir.name)
-    assert zarr_url == tmp_path / f"{expected_name}.ome.zarr"
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
+    assert zarr_url == str(tmp_path / f"{expected_name}.ome.zarr")
 
 
 def test_converter_writes_roi_tables(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset
 ):
-    ome_zarr = open_ome_zarr_container(
-        run_converter(tmp_path, example_bd_dataset.tiff_dir)
+    result = fcf_bd_converter(
+        input_path=str(example_bd_dataset.tiff_dir),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(mosaic=EXAMPLE_MOSAIC),
     )
+    ome_zarr = open_ome_zarr_container(result["image_list_updates"][0]["zarr_url"])
 
     assert set(ome_zarr.list_tables()) == {
         "FOV_ROI_table",
@@ -278,13 +278,16 @@ def convert_with_padding(
     tmp_path: Path, tiff_dir: Path, dtype: OutputDtype
 ) -> tuple[OmeZarrContainer, np.ndarray]:
     """Convert with padding between the FOVs, and return the (c, n) FOV pixels."""
-    zarr_url = run_converter(
-        tmp_path,
-        tiff_dir,
-        # Chunks taller than two images, so there is padding below each column
-        mosaic=MosaicParameters(layout="column", target_chunk_size=150),
-        output=OutputParameters(dtype=dtype),
+    result = fcf_bd_converter(
+        input_path=str(tiff_dir),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(
+            # Chunks taller than two images, so there is padding below each column
+            mosaic=MosaicParameters(layout="column", target_chunk_size=150),
+            output=OutputParameters(dtype=dtype),
+        ),
     )
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
     ome_zarr = open_ome_zarr_container(zarr_url)
     image = ome_zarr.get_image()
     rois = ome_zarr.get_roi_table("FOV_ROI_table").rois()
@@ -348,9 +351,12 @@ def test_converter_writes_channel_metadata(
     tmp_path: Path,
     example_bd_dataset: ExampleBDDataset,
 ):
-    image = open_ome_zarr_container(
-        run_converter(tmp_path, example_bd_dataset.tiff_dir)
-    ).get_image()
+    result = fcf_bd_converter(
+        input_path=str(example_bd_dataset.tiff_dir),
+        zarr_dir=str(tmp_path),
+    )
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
+    image = open_ome_zarr_container(zarr_url).get_image()
 
     assert tuple(image.channel_labels) == BD_CHANNEL_LABELS
     data = image.get_as_numpy()
@@ -365,7 +371,14 @@ def test_convert_first_n_events_skips_remaining_tiffs(
 ):
     # The mismatching TIFF sorts last, converting it would raise
     # Update this if the example dataset changes
-    zarr_url = run_converter(tmp_path, mixed_tiff_dir, convert_first_n_events=4)
+    result = fcf_bd_converter(
+        input_path=str(mixed_tiff_dir),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(
+            mosaic=EXAMPLE_MOSAIC, convert_first_n_events=4
+        ),
+    )
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
     image = open_ome_zarr_container(zarr_url).get_image()
 
     # 4 tiles of (73, 104) pixels in a 2 x 2 grid
@@ -392,7 +405,10 @@ def test_single_channel_tiffs_raise(tmp_path: Path, make_tiff: Callable[..., Pat
         make_tiff(f"tiffs/{name}", shape=(1, 20, 30))
 
     with pytest.raises(ValueError, match="only contains one channel"):
-        run_converter(tmp_path, tiff_dir)
+        fcf_bd_converter(
+            input_path=str(tiff_dir),
+            zarr_dir=str(tmp_path),
+        )
 
 
 def test_image_with_unexpected_shape_raises():
@@ -424,21 +440,24 @@ def test_zarr_name_from_folder_with_spaces(
     tiff_dir = tmp_path / "Demo recording"
     shutil.copytree(example_bd_dataset.tiff_dir, tiff_dir)
 
-    zarr_url = run_converter(tmp_path, tiff_dir)
+    result = fcf_bd_converter(
+        input_path=str(tiff_dir),
+        zarr_dir=str(tmp_path),
+    )
 
-    assert zarr_url == tmp_path / "Demo_recording.ome.zarr"
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
+    assert zarr_url == str(tmp_path / "Demo_recording.ome.zarr")
 
 
 def test_converter_writes_fcs_events_table(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset
 ):
-    ome_zarr = open_ome_zarr_container(
-        run_converter(
-            tmp_path,
-            example_bd_dataset.tiff_dir,
-            fcs_file_path=str(example_bd_dataset.fcs_path),
-        )
+    result = fcf_bd_converter(
+        input_path=str(example_bd_dataset.tiff_dir),
+        zarr_dir=str(tmp_path),
+        fcs_file_path=str(example_bd_dataset.fcs_path),
     )
+    ome_zarr = open_ome_zarr_container(result["image_list_updates"][0]["zarr_url"])
 
     assert "fcs_events" in ome_zarr.list_tables()
     table = ome_zarr.get_feature_table("fcs_events")
@@ -473,9 +492,12 @@ def test_converter_writes_fcs_metadata(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset
 ):
     fcs_path = example_bd_dataset.fcs_path
-    zarr_url = run_converter(
-        tmp_path, example_bd_dataset.tiff_dir, fcs_file_path=str(fcs_path)
+    result = fcf_bd_converter(
+        input_path=str(example_bd_dataset.tiff_dir),
+        zarr_dir=str(tmp_path),
+        fcs_file_path=str(fcs_path),
     )
+    zarr_url = result["image_list_updates"][0]["zarr_url"]
 
     # BD metadata and all TEXT keywords, unchanged, in the table metadata
     ome_zarr = open_ome_zarr_container(zarr_url)
@@ -494,8 +516,10 @@ def test_converter_without_bd_fcs_metadata_raises(
         flowio.create_fcs(fh, fcs.as_array(preprocess=False).ravel(), fcs.pnn_labels)
 
     with pytest.raises(ValueError, match="Not a BD FACSChorus FCS file"):
-        run_converter(
-            tmp_path, example_bd_dataset.tiff_dir, fcs_file_path=str(fcs_path)
+        fcf_bd_converter(
+            input_path=str(example_bd_dataset.tiff_dir),
+            zarr_dir=str(tmp_path),
+            fcs_file_path=str(fcs_path),
         )
 
 
@@ -504,9 +528,11 @@ def test_converter_without_fcs_warns_and_writes_no_fcs_table(
     example_bd_dataset: ExampleBDDataset,
     caplog: pytest.LogCaptureFixture,
 ):
-    ome_zarr = open_ome_zarr_container(
-        run_converter(tmp_path, example_bd_dataset.tiff_dir)
+    result = fcf_bd_converter(
+        input_path=str(example_bd_dataset.tiff_dir),
+        zarr_dir=str(tmp_path),
     )
+    ome_zarr = open_ome_zarr_container(result["image_list_updates"][0]["zarr_url"])
     assert "fcs_events" not in ome_zarr.list_tables()
     assert "No FCS file given or found" in caplog.text
 
