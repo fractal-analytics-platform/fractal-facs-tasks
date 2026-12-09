@@ -55,7 +55,7 @@ def fcf_bd_converter(
     advanced_parameters: AdvancedBDConverterParameters = Field(  # noqa: B008
         default_factory=AdvancedBDConverterParameters
     ),
-) -> dict | None:
+) -> dict:
     """Convert BD S8 or A8 images into a single mosaic OME-Zarr image.
 
     The images are read either from a folder of TIFF files, or reconstructed

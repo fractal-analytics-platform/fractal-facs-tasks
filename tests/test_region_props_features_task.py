@@ -7,13 +7,23 @@ import pytest
 from ngio import PixelSize, Roi, open_ome_zarr_container
 from skimage import measure
 
-from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
+from fcf_ome_zarr.converters.utils import (
+    AdvancedBDConverterParameters,
+    MosaicParameters,
+    OutputParameters,
+)
 from fcf_ome_zarr.region_props_features_task import (
     INTENSITY_PROPERTIES,
     _LabelToEvent,
     region_props_features_task,
 )
 from fcf_ome_zarr.threshold_segmentation_task import threshold_segmentation_task
+from tests.example_data import (
+    BD_CHANNEL_LABELS,
+    BD_S8_FCS_PATH,
+    EXAMPLE_MOSAIC,
+    convert_bd_s8,
+)
 
 LABEL_NAME = "LightLoss_Imaging_thresholded"
 TABLE_NAME = "region_props_features"
@@ -22,21 +32,25 @@ ERRORS_TABLE_NAME = "region_props_features_segmentation_errors"
 
 @pytest.fixture(
     params=[
-        {},
-        {"output": OutputParameters(add_z_singleton=True)},
+        AdvancedBDConverterParameters(mosaic=EXAMPLE_MOSAIC),
+        AdvancedBDConverterParameters(
+            mosaic=EXAMPLE_MOSAIC, output=OutputParameters(add_z_singleton=True)
+        ),
         # Chunks of 2 x 1 tiles: several FOVs per block, and several blocks
-        {"mosaic": MosaicParameters(layout="row", target_chunk_size=150)},
+        AdvancedBDConverterParameters(
+            mosaic=MosaicParameters(layout="row", target_chunk_size=150)
+        ),
     ],
     ids=["yx", "z_singleton", "two_fovs_per_chunk"],
 )
-def zarr_url(request: pytest.FixtureRequest, convert_bd_s8: Callable[..., str]):
+def zarr_url(request: pytest.FixtureRequest, tmp_path: Path) -> str:
     """OME-Zarr from the BD converter, segmented by the threshold segmentation."""
-    zarr_url = convert_bd_s8(**request.param)
+    zarr_url = convert_bd_s8(tmp_path, advanced_parameters=request.param)
     threshold_segmentation_task(zarr_url=zarr_url)
     return zarr_url
 
 
-def test_columns_named_by_channel(zarr_url: str, bd_channel_labels: tuple):
+def test_columns_named_by_channel(zarr_url: str):
     region_props_features_task(zarr_url=zarr_url, label_image_name=LABEL_NAME)
 
     df = open_ome_zarr_container(zarr_url).get_feature_table(TABLE_NAME).dataframe
@@ -44,24 +58,24 @@ def test_columns_named_by_channel(zarr_url: str, bd_channel_labels: tuple):
     expected = {
         f"{prop}-{channel}"
         for prop in INTENSITY_PROPERTIES
-        for channel in bd_channel_labels
+        for channel in BD_CHANNEL_LABELS
     }
     assert expected <= set(df.columns)
     # No leftover intensity columns suffixed with the channel index
     leftover = {
         f"{prop}-{i}"
         for prop in INTENSITY_PROPERTIES
-        for i in range(len(bd_channel_labels))
+        for i in range(len(BD_CHANNEL_LABELS))
     }
     assert not leftover & set(df.columns)
 
     # BD-like features: one column per channel, or per channel pair
-    pairs = list(itertools.combinations(bd_channel_labels, 2))
-    fluo_pairs = list(itertools.combinations(bd_channel_labels[3:], 2))
+    pairs = list(itertools.combinations(BD_CHANNEL_LABELS, 2))
+    fluo_pairs = list(itertools.combinations(BD_CHANNEL_LABELS[3:], 2))
     bd_columns = {
         f"{prop}-{channel}"
         for prop in ("intensity_total", "centroid_weighted_delta", "radial_moment")
-        for channel in bd_channel_labels
+        for channel in BD_CHANNEL_LABELS
     }
     bd_columns |= {f"delta_com-{a}-{b}" for a, b in pairs}
     bd_columns |= {f"correlation-{a}-{b}" for a, b in fluo_pairs}
@@ -69,7 +83,7 @@ def test_columns_named_by_channel(zarr_url: str, bd_channel_labels: tuple):
     assert len([col for col in df.columns if col.startswith("correlation-")]) == 3
 
 
-def test_features_match_image(zarr_url: str, bd_channel_labels: tuple):
+def test_features_match_image(zarr_url: str):
     """One row per object, with features computed on the image.
 
     Morphology features are in physical units, from the (y, x) pixel size.
@@ -106,12 +120,12 @@ def test_features_match_image(zarr_url: str, bd_channel_labels: tuple):
             spacing=pixel_size,
         )[0]
         centroids = np.asarray(region.centroid_weighted_local).T  # (C, yx)
-        a, b = bd_channel_labels[0], bd_channel_labels[3]
+        a, b = BD_CHANNEL_LABELS[0], BD_CHANNEL_LABELS[3]
         assert row[f"delta_com-{a}-{b}"] == pytest.approx(
             np.linalg.norm(centroids[0] - centroids[3]), rel=1e-4
         )
         pixels = image[mask].astype(np.float64)  # (N, C)
-        for c, channel in enumerate(bd_channel_labels):
+        for c, channel in enumerate(BD_CHANNEL_LABELS):
             assert row[f"intensity_mean-{channel}"] == pytest.approx(
                 pixels[:, c].mean(), rel=1e-5, abs=1e-9
             )
@@ -133,7 +147,7 @@ def test_features_match_image(zarr_url: str, bd_channel_labels: tuple):
 
 
 @pytest.fixture
-def write_cells(convert_bd_s8: Callable[..., str], bd_s8_fcs_path: Path):
+def write_cells(tmp_path: Path) -> Callable[[np.ndarray], str]:
     """Factory writing a "cells" label image into a new OME-Zarr, 2 x 2 FOVs.
 
     FOV (y, x) extents: 0 -> [0:41, 0:104], 1 -> [0:73, 104:208],
@@ -141,7 +155,11 @@ def write_cells(convert_bd_s8: Callable[..., str], bd_s8_fcs_path: Path):
     """
 
     def _write_cells(label_img: np.ndarray) -> str:
-        zarr_url = convert_bd_s8(fcs_file_path=str(bd_s8_fcs_path))
+        zarr_url = convert_bd_s8(
+            tmp_path,
+            fcs_file_path=BD_S8_FCS_PATH,
+            advanced_parameters=AdvancedBDConverterParameters(mosaic=EXAMPLE_MOSAIC),
+        )
         label = open_ome_zarr_container(zarr_url).derive_label(name="cells")
         label.set_array(label_img)
         label.consolidate()

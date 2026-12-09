@@ -12,7 +12,11 @@ from fcf_ome_zarr.constants import (
     UINT16_MAX_INTENSITY,
     WINDOW_PERCENTILES,
 )
-from fcf_ome_zarr.converters.utils import MosaicParameters, OutputParameters
+from fcf_ome_zarr.converters.utils import (
+    AdvancedBDConverterParameters,
+    MosaicParameters,
+    OutputParameters,
+)
 from fcf_ome_zarr.fcs import FcsEventsTable
 from fcf_ome_zarr.invert_channel_task import (
     BackgroundMode,
@@ -23,20 +27,20 @@ from fcf_ome_zarr.invert_channel_task import (
     invert,
     invert_channel_task,
 )
+from tests.example_data import BD_S8_FCS_PATH, convert_bd_s8
 
 CHANNEL = "LightLoss_Imaging"
 
 
 @pytest.fixture(params=["float32", "uint16"])
-def zarr_url(
-    request: pytest.FixtureRequest,
-    convert_bd_s8: Callable[..., str],
-    bd_s8_fcs_path: Path,
-) -> str:
+def zarr_url(request: pytest.FixtureRequest, tmp_path: Path) -> str:
     """OME-Zarr produced by the BD converter from the example data."""
     return convert_bd_s8(
-        fcs_file_path=str(bd_s8_fcs_path),
-        output=OutputParameters(dtype=request.param),
+        tmp_path,
+        fcs_file_path=BD_S8_FCS_PATH,
+        advanced_parameters=AdvancedBDConverterParameters(
+            output=OutputParameters(dtype=request.param)
+        ),
     )
 
 
@@ -72,12 +76,18 @@ def test_invert():
     assert invert(uints, 250.4).dtype == np.uint16
 
 
-def test_float32_and_uint16_match(convert_bd_s8: Callable[..., str]):
+def test_float32_and_uint16_match(tmp_path: Path):
     float_url = convert_bd_s8(
-        zarr_name="float32", output=OutputParameters(dtype="float32")
+        tmp_path / "float32",
+        advanced_parameters=AdvancedBDConverterParameters(
+            output=OutputParameters(dtype="float32")
+        ),
     )
     uint_url = convert_bd_s8(
-        zarr_name="uint16", output=OutputParameters(dtype="uint16")
+        tmp_path / "uint16",
+        advanced_parameters=AdvancedBDConverterParameters(
+            output=OutputParameters(dtype="uint16")
+        ),
     )
     invert_channel_task(zarr_url=float_url, channel_label=CHANNEL)
     invert_channel_task(zarr_url=uint_url, channel_label=CHANNEL)
@@ -182,12 +192,16 @@ def test_custom_background_out_of_bounds_raises(zarr_url: str):
         )
 
 
-def test_custom_background_not_integer_for_uint16_raises(
-    convert_bd_s8: Callable[..., str],
-):
+def test_custom_background_not_integer_for_uint16_raises(tmp_path: Path):
+    zarr_url = convert_bd_s8(
+        tmp_path,
+        advanced_parameters=AdvancedBDConverterParameters(
+            output=OutputParameters(dtype="uint16")
+        ),
+    )
     with pytest.raises(ValueError, match="integer"):
         invert_channel_task(
-            zarr_url=convert_bd_s8(output=OutputParameters(dtype="uint16")),
+            zarr_url=zarr_url,
             channel_label=CHANNEL,
             background_mode=CustomBackground(value=1.5),
         )
@@ -221,9 +235,14 @@ def test_existing_inverted_label_raises(zarr_url: str):
         invert_channel_task(zarr_url=zarr_url, channel_label=CHANNEL)
 
 
-def test_sharded_image(convert_bd_s8: Callable[..., str]):
+def test_sharded_image(tmp_path: Path):
     zarr_url = convert_bd_s8(
-        mosaic=MosaicParameters(layout="row", target_chunk_size=1, chunks_per_shard=2)
+        tmp_path,
+        advanced_parameters=AdvancedBDConverterParameters(
+            mosaic=MosaicParameters(
+                layout="row", target_chunk_size=1, chunks_per_shard=2
+            )
+        ),
     )
     invert_channel_task(zarr_url=zarr_url, channel_label=CHANNEL)
 
@@ -234,15 +253,16 @@ def test_sharded_image(convert_bd_s8: Callable[..., str]):
     assert image.chunks[0] == shards[0] == 1
 
 
-def test_unsupported_dtype_raises(convert_bd_s8: Callable[..., str], tmp_path: Path):
+def test_unsupported_dtype_raises(tmp_path: Path):
+    zarr_url = convert_bd_s8(tmp_path)
     int_url = str(tmp_path / "int16.ome.zarr")
-    open_ome_zarr_container(convert_bd_s8()).derive_image(store=int_url, dtype="int16")
+    open_ome_zarr_container(zarr_url).derive_image(store=int_url, dtype="int16")
     with pytest.raises(TypeError, match="Cannot invert"):
         invert_channel_task(zarr_url=int_url, channel_label=CHANNEL)
 
 
-def test_leftover_derived_image_raises(convert_bd_s8: Callable[..., str]):
-    zarr_url = convert_bd_s8()
+def test_leftover_derived_image_raises(tmp_path: Path):
+    zarr_url = convert_bd_s8(tmp_path)
     Path(f"{zarr_url}_inverted").mkdir()
     with pytest.raises(FileExistsError, match="failed run"):
         invert_channel_task(zarr_url=zarr_url, channel_label=CHANNEL)

@@ -23,6 +23,10 @@ MAX_RELATIVE_ERROR = 5e-5
 # Number of events compared against the TIFFs, spread over the exported range
 N_COMPARED_EVENTS = 5
 
+# Number of events converted in the `.cvw` converter tests, to keep them fast.
+# The reader tests compare events over the whole recording.
+N_CONVERTED_EVENTS = 20
+
 
 @dataclass(frozen=True)
 class CvwDataset:
@@ -89,10 +93,15 @@ def tiff_paths_by_event(tiff_dir: Path) -> dict[int, Path]:
     return paths
 
 
-def compared_events(tiff_dir: Path) -> list[tuple[int, Path]]:
-    """Events spread evenly over the exported range, with their TIFF paths."""
+def compared_events(
+    tiff_dir: Path, n_events: int | None = None
+) -> list[tuple[int, Path]]:
+    """Events spread evenly over the exported range, with their TIFF paths.
+
+    If n_events is given, only the first n_events events are considered.
+    """
     paths = tiff_paths_by_event(tiff_dir)
-    events = sorted(paths)
+    events = sorted(e for e in paths if n_events is None or e < n_events)
     picks = np.linspace(0, len(events) - 1, N_COMPARED_EVENTS).round().astype(int)
     return [(events[p], paths[events[p]]) for p in picks]
 
