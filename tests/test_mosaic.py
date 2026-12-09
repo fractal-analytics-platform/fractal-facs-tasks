@@ -15,15 +15,15 @@ from tests.example_data import BD_CHANNEL_LABELS, BD_S8_TIFF_DIR
 
 def make_layout(
     shapes: list[tuple[int, int]],
+    parameters: MosaicParameters,
     pixel_size: tuple[float, float] = (1.0, 1.0),
-    **mosaic,
 ) -> MosaicLayout:
-    """Single channel layout; other keyword arguments are mosaic parameters."""
+    """Single channel layout of images of the given (y, x) shapes."""
     return MosaicLayout(
         shapes=[ImageShape(*shape) for shape in shapes],
         pixel_size=PixelSize(*pixel_size),
         channel_labels=("channel_0",),
-        parameters=MosaicParameters(**mosaic),
+        parameters=parameters,
     )
 
 
@@ -32,7 +32,9 @@ def row_grid_shape(n_images: int, tile: tuple[int, int]) -> tuple[int, int]:
 
     With one tile per chunk, the tile grid is the chunk grid.
     """
-    layout = make_layout([tile] * n_images, layout="row", target_chunk_size=1)
+    layout = make_layout(
+        [tile] * n_images, MosaicParameters(layout="row", target_chunk_size=1)
+    )
     return layout.size.y // tile[0], layout.size.x // tile[1]
 
 
@@ -63,7 +65,7 @@ def test_row_grid_fits_all_images_without_empty_row(tile: tuple[int, int]):
 def test_row_images_fill_tiles_row_by_row():
     # Tile is the max shape along each axis, one chunk of 2 x 2 tiles
     shapes = [(5, 10), (8, 6), (3, 3)]
-    layout = make_layout(shapes, layout="row", target_chunk_size=16)
+    layout = make_layout(shapes, MosaicParameters(layout="row", target_chunk_size=16))
 
     assert layout.shapes == tuple(shapes)
     assert layout.origins == ((0, 0), (0, 10), (8, 0))
@@ -85,7 +87,9 @@ def test_row_images_fill_tiles_row_by_row():
 def test_row_chunks_are_closest_whole_tiles(
     tile: tuple[int, int], target_chunk_size: int, expected: tuple[int, int]
 ):
-    layout = make_layout([tile], layout="row", target_chunk_size=target_chunk_size)
+    layout = make_layout(
+        [tile], MosaicParameters(layout="row", target_chunk_size=target_chunk_size)
+    )
     assert layout.chunk == expected
 
 
@@ -98,9 +102,9 @@ def test_shards_are_n_by_n_chunks(
 ):
     layout = make_layout(
         [(41, 104)],
-        layout="row",
-        target_chunk_size=512,
-        chunks_per_shard=chunks_per_shard,
+        MosaicParameters(
+            layout="row", target_chunk_size=512, chunks_per_shard=chunks_per_shard
+        ),
     )
     assert layout.shard == expected
 
@@ -120,7 +124,8 @@ def test_chunk_grid_order(
     # One 10 x 10 px image per chunk, 5 chunks
     target_chunk_size = 10 if layout == "column" else 1
     mosaic = make_layout(
-        [(10, 10)] * 5, layout=layout, target_chunk_size=target_chunk_size
+        [(10, 10)] * 5,
+        MosaicParameters(layout=layout, target_chunk_size=target_chunk_size),
     )
 
     assert mosaic.origins == origins
@@ -131,8 +136,7 @@ def test_column_packs_columns_then_chunks():
     # Chunks of 25 x 20 px hold 2 columns of the 10 px image width
     layout = make_layout(
         [(10, 10), (10, 10), (10, 10), (20, 10), (5, 10), (10, 10)],
-        layout="column",
-        target_chunk_size=25,
+        MosaicParameters(layout="column", target_chunk_size=25),
     )
 
     assert layout.chunk == (25, 20)
@@ -144,7 +148,9 @@ def test_column_packs_columns_then_chunks():
 
 def test_row_two_chunks_are_stacked():
     # Edge case of 2 chunks: stacked, so the last one has a neighbour above
-    layout = make_layout([(10, 10)] * 2, layout="row", target_chunk_size=1)
+    layout = make_layout(
+        [(10, 10)] * 2, MosaicParameters(layout="row", target_chunk_size=1)
+    )
 
     assert layout.origins == ((0, 0), (10, 0))
     assert layout.size == (20, 10)
@@ -177,9 +183,9 @@ def test_processing_rois_merge_sparse_last_chunk(
 ):
     mosaic = make_layout(
         [(10, 10)] * 9,
-        layout=layout,
-        target_chunk_size=20,
-        min_last_chunk_fill=min_fill,
+        MosaicParameters(
+            layout=layout, target_chunk_size=20, min_last_chunk_fill=min_fill
+        ),
     )
 
     assert processing_boxes(mosaic) == boxes
@@ -190,7 +196,9 @@ def test_processing_rois_merge_sparse_last_chunk(
 
 @pytest.mark.parametrize("layout", ["column", "row"])
 def test_single_chunk_is_cropped_to_its_images(layout: str):
-    mosaic = make_layout([(10, 10)], layout=layout, target_chunk_size=20)
+    mosaic = make_layout(
+        [(10, 10)], MosaicParameters(layout=layout, target_chunk_size=20)
+    )
 
     assert processing_boxes(mosaic) == [(0, 0, 10, 10)]
 
@@ -205,16 +213,18 @@ def test_single_chunk_is_cropped_to_its_images(layout: str):
 )
 def test_column_invalid_images_raise(shapes: list[tuple[int, int]], match: str):
     with pytest.raises(ValueError, match=match):
-        make_layout(shapes, layout="column", target_chunk_size=25)
+        make_layout(shapes, MosaicParameters(layout="column", target_chunk_size=25))
 
 
 def test_layout_without_images_raises():
     with pytest.raises(ValueError, match="No images"):
-        make_layout([])
+        make_layout([], MosaicParameters())
 
 
 def test_roi_covers_actual_image_extent():
-    layout = make_layout([(5, 10), (8, 6)], pixel_size=(0.5, 2.0), layout="row")
+    layout = make_layout(
+        [(5, 10), (8, 6)], MosaicParameters(layout="row"), pixel_size=(0.5, 2.0)
+    )
     roi = layout.get_roi(1)
     slices = {s.axis_name: s for s in roi.slices}
 
