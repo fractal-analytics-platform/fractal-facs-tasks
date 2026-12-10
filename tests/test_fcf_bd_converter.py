@@ -16,17 +16,19 @@ from fcf_ome_zarr.constants import (
 )
 from fcf_ome_zarr.converters.fcf_bd_converter import (
     MosaicSource,
-    _find_fcs_file,
+    _TiffFiles,
     _write_mosaic,
     fcf_bd_converter,
 )
 from fcf_ome_zarr.converters.mosaic import ImageShape, MosaicLayout, PixelSize
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
+    CvwInput,
     MosaicLayoutType,
     MosaicParameters,
     OutputDtype,
     OutputParameters,
+    TiffInput,
 )
 from fcf_ome_zarr.fcs import FcsEventsTable
 from fcf_ome_zarr.histogram import FovHistogram
@@ -50,7 +52,7 @@ def test_converter_writes_mosaic_image(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset, add_z_singleton: bool
 ):
     result = fcf_bd_converter(
-        input_path=str(example_bd_dataset.tiff_dir),
+        input_parameters=TiffInput(input_path=str(example_bd_dataset.tiff_dir)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
             mosaic=EXAMPLE_MOSAIC,
@@ -80,9 +82,8 @@ def large_tiff_dir(tmp_path: Path, make_tiff: Callable[..., Path]) -> Path:
     chunks and shards in the tests are not clipped to the mosaic size.
     """
     tiff_dir = tmp_path / "large_tiffs"
-    tiff_dir.mkdir()
     for i in range(100):
-        make_tiff(f"large_tiffs/{i:03d}.tif", shape=(2, 200, 300))
+        make_tiff(f"large_tiffs/00000000/{i:03d}.tif", shape=(2, 200, 300))
     return tiff_dir
 
 
@@ -93,7 +94,7 @@ def test_without_sharding_chunks_hold_whole_images(
     tmp_path: Path, large_tiff_dir: Path, layout: MosaicLayoutType
 ):
     result = fcf_bd_converter(
-        input_path=str(large_tiff_dir),
+        input_parameters=TiffInput(input_path=str(large_tiff_dir)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
             mosaic=MosaicParameters(layout=layout, target_chunk_size=1000),
@@ -116,7 +117,7 @@ def test_with_sharding_shards_are_n_by_n_chunks(
     tmp_path: Path, large_tiff_dir: Path, layout: MosaicLayoutType
 ):
     result = fcf_bd_converter(
-        input_path=str(large_tiff_dir),
+        input_parameters=TiffInput(input_path=str(large_tiff_dir)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
             mosaic=MosaicParameters(
@@ -150,7 +151,7 @@ def test_fov_rois_match_source_tiff_pages(
     mosaic: MosaicParameters,
 ):
     result = fcf_bd_converter(
-        input_path=str(example_bd_dataset.tiff_dir),
+        input_parameters=TiffInput(input_path=str(example_bd_dataset.tiff_dir)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
             mosaic=mosaic,
@@ -190,7 +191,7 @@ def test_uint16_output_scales_0_to_8_to_full_range(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset
 ):
     result = fcf_bd_converter(
-        input_path=str(example_bd_dataset.tiff_dir),
+        input_parameters=TiffInput(input_path=str(example_bd_dataset.tiff_dir)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
             output=OutputParameters(dtype="uint16")
@@ -215,7 +216,7 @@ def test_converter_writes_image_inside_fake_plate(
 ):
     tiff_dir = example_bd_dataset.tiff_dir
     result = fcf_bd_converter(
-        input_path=str(tiff_dir),
+        input_parameters=TiffInput(input_path=str(tiff_dir)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
             mosaic=EXAMPLE_MOSAIC,
@@ -242,9 +243,11 @@ def test_zarr_name_sets_output_name(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset, zarr_name: str | None
 ):
     result = fcf_bd_converter(
-        input_path=str(example_bd_dataset.tiff_dir),
+        input_parameters=TiffInput(
+            input_path=str(example_bd_dataset.tiff_dir),
+            zarr_name=zarr_name,
+        ),
         zarr_dir=str(tmp_path),
-        zarr_name=zarr_name,
     )
 
     expected_name = zarr_name or sanitize_string(example_bd_dataset.tiff_dir.name)
@@ -256,7 +259,7 @@ def test_converter_writes_roi_tables(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset
 ):
     result = fcf_bd_converter(
-        input_path=str(example_bd_dataset.tiff_dir),
+        input_parameters=TiffInput(input_path=str(example_bd_dataset.tiff_dir)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(mosaic=EXAMPLE_MOSAIC),
     )
@@ -279,7 +282,7 @@ def convert_with_padding(
 ) -> tuple[OmeZarrContainer, np.ndarray]:
     """Convert with padding between the FOVs, and return the (c, n) FOV pixels."""
     result = fcf_bd_converter(
-        input_path=str(tiff_dir),
+        input_parameters=TiffInput(input_path=str(tiff_dir)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
             # Chunks taller than two images, so there is padding below each column
@@ -352,7 +355,7 @@ def test_converter_writes_channel_metadata(
     example_bd_dataset: ExampleBDDataset,
 ):
     result = fcf_bd_converter(
-        input_path=str(example_bd_dataset.tiff_dir),
+        input_parameters=TiffInput(input_path=str(example_bd_dataset.tiff_dir)),
         zarr_dir=str(tmp_path),
     )
     zarr_url = result["image_list_updates"][0]["zarr_url"]
@@ -372,7 +375,7 @@ def test_convert_first_n_events_skips_remaining_tiffs(
     # The mismatching TIFF sorts last, converting it would raise
     # Update this if the example dataset changes
     result = fcf_bd_converter(
-        input_path=str(mixed_tiff_dir),
+        input_parameters=TiffInput(input_path=str(mixed_tiff_dir)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
             mosaic=EXAMPLE_MOSAIC, convert_first_n_events=4
@@ -387,45 +390,92 @@ def test_convert_first_n_events_skips_remaining_tiffs(
 
 def test_mixed_folder_raises(tmp_path: Path, mixed_tiff_dir: Path):
     with pytest.raises(ValueError, match="mismatching channels"):
-        fcf_bd_converter(input_path=str(mixed_tiff_dir), zarr_dir=str(tmp_path))
-
-
-def test_input_neither_tiff_folder_nor_cvw_raises(tmp_path: Path):
-    input_path = tmp_path / "recording.fcs"
-    input_path.touch()
-
-    with pytest.raises(ValueError, match="neither a folder of TIFF files nor"):
-        fcf_bd_converter(input_path=str(input_path), zarr_dir=str(tmp_path))
-
-
-def test_single_channel_tiffs_raise(tmp_path: Path, make_tiff: Callable[..., Path]):
-    tiff_dir = tmp_path / "tiffs"
-    tiff_dir.mkdir()
-    for name in ("a.tif", "b.tif"):
-        make_tiff(f"tiffs/{name}", shape=(1, 20, 30))
-
-    with pytest.raises(ValueError, match="only contains one channel"):
         fcf_bd_converter(
-            input_path=str(tiff_dir),
+            input_parameters=TiffInput(input_path=str(mixed_tiff_dir)),
             zarr_dir=str(tmp_path),
         )
 
 
-def test_image_with_unexpected_shape_raises():
+def test_folder_of_image_folders_raises(
+    tmp_path: Path, example_bd_dataset: ExampleBDDataset
+):
+    root_dir = tmp_path / "root"
+    for name in ("a", "b"):
+        shutil.copytree(example_bd_dataset.tiff_dir, root_dir / name)
+
+    with pytest.raises(ValueError, match="outside its direct subfolders"):
+        fcf_bd_converter(
+            input_parameters=TiffInput(input_path=str(root_dir)), zarr_dir=str(tmp_path)
+        )
+
+
+def test_tiff_folder_without_tiffs_raises(tmp_path: Path):
+    with pytest.raises(FileNotFoundError, match="No TIFF files found"):
+        fcf_bd_converter(
+            input_parameters=TiffInput(input_path=str(tmp_path)), zarr_dir=str(tmp_path)
+        )
+
+
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [("recording.fcs", "neither a .cvw file nor a folder"), ("empty", "No .cvw")],
+)
+def test_cvw_input_without_cvw_files_raises(tmp_path: Path, name: str, error: str):
+    input_path = tmp_path / name
+    if input_path.suffix:
+        input_path.touch()
+    else:
+        input_path.mkdir()
+
+    with pytest.raises((ValueError, FileNotFoundError), match=error):
+        fcf_bd_converter(
+            input_parameters=CvwInput(input_path=str(input_path)),
+            zarr_dir=str(tmp_path),
+        )
+
+
+def test_cvw_files_with_same_zarr_name_raise(tmp_path: Path):
+    cvw_dir = tmp_path / "recordings"
+    cvw_dir.mkdir()
+    for name in ("Demo recording.cvw", "Demo_recording.cvw"):
+        (cvw_dir / name).touch()
+
+    with pytest.raises(ValueError, match="same OME-Zarr names"):
+        fcf_bd_converter(
+            input_parameters=CvwInput(input_path=str(cvw_dir)), zarr_dir=str(tmp_path)
+        )
+
+
+def test_single_channel_tiffs_raise(tmp_path: Path, make_tiff: Callable[..., Path]):
+    tiff_dir = tmp_path / "tiffs"
+    for name in ("a.tif", "b.tif"):
+        make_tiff(f"tiffs/00000000/{name}", shape=(1, 20, 30))
+
+    with pytest.raises(ValueError, match="only contains one channel"):
+        fcf_bd_converter(
+            input_parameters=TiffInput(input_path=str(tiff_dir)),
+            zarr_dir=str(tmp_path),
+        )
+
+
+def test_image_with_unexpected_shape_raises(make_tiff: Callable[..., Path]):
     layout = MosaicLayout(
         shapes=[ImageShape(y=10, x=10)],
         pixel_size=PixelSize(y=1.0, x=1.0),
-        channel_labels=("a",),
+        channel_labels=("a", "b"),
         parameters=MosaicParameters(target_chunk_size=10),
     )
     # The image read is shorter than the shape recorded in the layout
     source = MosaicSource(
-        name="mosaic", layout=layout, read_image=lambda i: np.zeros((1, 9, 10))
+        zarr_name="mosaic",
+        layout=layout,
+        reader=_TiffFiles([make_tiff("short.tif", shape=(2, 9, 10))]),
+        fcs_path=None,
     )
 
     with pytest.raises(ValueError, match="expected"):
         _write_mosaic(
-            zarr.zeros((1, 10, 10)),
+            zarr.zeros((2, 10, 10)),
             source,
             block_size=layout.chunk,
             add_z_singleton=False,
@@ -441,7 +491,7 @@ def test_zarr_name_from_folder_with_spaces(
     shutil.copytree(example_bd_dataset.tiff_dir, tiff_dir)
 
     result = fcf_bd_converter(
-        input_path=str(tiff_dir),
+        input_parameters=TiffInput(input_path=str(tiff_dir)),
         zarr_dir=str(tmp_path),
     )
 
@@ -453,9 +503,11 @@ def test_converter_writes_fcs_events_table(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset
 ):
     result = fcf_bd_converter(
-        input_path=str(example_bd_dataset.tiff_dir),
+        input_parameters=TiffInput(
+            input_path=str(example_bd_dataset.tiff_dir),
+            fcs_file_path=str(example_bd_dataset.fcs_path),
+        ),
         zarr_dir=str(tmp_path),
-        fcs_file_path=str(example_bd_dataset.fcs_path),
     )
     ome_zarr = open_ome_zarr_container(result["image_list_updates"][0]["zarr_url"])
 
@@ -493,9 +545,11 @@ def test_converter_writes_fcs_metadata(
 ):
     fcs_path = example_bd_dataset.fcs_path
     result = fcf_bd_converter(
-        input_path=str(example_bd_dataset.tiff_dir),
+        input_parameters=TiffInput(
+            input_path=str(example_bd_dataset.tiff_dir),
+            fcs_file_path=str(fcs_path),
+        ),
         zarr_dir=str(tmp_path),
-        fcs_file_path=str(fcs_path),
     )
     zarr_url = result["image_list_updates"][0]["zarr_url"]
 
@@ -517,9 +571,11 @@ def test_converter_without_bd_fcs_metadata_raises(
 
     with pytest.raises(ValueError, match="Not a BD FACSChorus FCS file"):
         fcf_bd_converter(
-            input_path=str(example_bd_dataset.tiff_dir),
+            input_parameters=TiffInput(
+                input_path=str(example_bd_dataset.tiff_dir),
+                fcs_file_path=str(fcs_path),
+            ),
             zarr_dir=str(tmp_path),
-            fcs_file_path=str(fcs_path),
         )
 
 
@@ -529,20 +585,20 @@ def test_converter_without_fcs_warns_and_writes_no_fcs_table(
     caplog: pytest.LogCaptureFixture,
 ):
     result = fcf_bd_converter(
-        input_path=str(example_bd_dataset.tiff_dir),
+        input_parameters=TiffInput(input_path=str(example_bd_dataset.tiff_dir)),
         zarr_dir=str(tmp_path),
     )
     ome_zarr = open_ome_zarr_container(result["image_list_updates"][0]["zarr_url"])
     assert "fcs_events" not in ome_zarr.list_tables()
-    assert "No FCS file given or found" in caplog.text
+    assert "No FCS file given" in caplog.text
 
 
 def test_strict_mode_without_fcs_raises(
     tmp_path: Path, example_bd_dataset: ExampleBDDataset
 ):
-    with pytest.raises(FileNotFoundError, match="No FCS file given or found"):
+    with pytest.raises(FileNotFoundError, match="No FCS file given"):
         fcf_bd_converter(
-            input_path=str(example_bd_dataset.tiff_dir),
+            input_parameters=TiffInput(input_path=str(example_bd_dataset.tiff_dir)),
             zarr_dir=str(tmp_path),
             advanced_parameters=AdvancedBDConverterParameters(strict_mode=True),
         )
@@ -551,9 +607,11 @@ def test_strict_mode_without_fcs_raises(
 def test_missing_fcs_file_raises(tmp_path: Path, example_bd_dataset: ExampleBDDataset):
     with pytest.raises(FileNotFoundError, match="not found"):
         fcf_bd_converter(
-            input_path=str(example_bd_dataset.tiff_dir),
+            input_parameters=TiffInput(
+                input_path=str(example_bd_dataset.tiff_dir),
+                fcs_file_path=str(tmp_path / "missing.fcs"),
+            ),
             zarr_dir=str(tmp_path),
-            fcs_file_path=str(tmp_path / "missing.fcs"),
         )
 
 
@@ -562,6 +620,14 @@ def test_fcs_file_found_next_to_cvw(tmp_path: Path):
     cvw_path.touch()
     (tmp_path / "recording.fcs").touch()
 
-    assert (
-        _find_fcs_file(cvw_path, None, strict_mode=True) == tmp_path / "recording.fcs"
-    )
+    fcs_path = MosaicSource._fcs_file_next_to(cvw_path, strict_mode=True)
+    assert fcs_path == tmp_path / "recording.fcs"
+
+
+def test_cvw_without_fcs_next_to_it_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    cvw_path = tmp_path / "recording.cvw"
+
+    assert MosaicSource._fcs_file_next_to(cvw_path, strict_mode=False) is None
+    assert "No FCS file found next to" in caplog.text

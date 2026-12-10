@@ -13,6 +13,7 @@ from ngio import open_ome_zarr_container
 from fcf_ome_zarr.converters.fcf_bd_converter import fcf_bd_converter
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
+    CvwInput,
     OutputParameters,
 )
 from fcf_ome_zarr.utils import sanitize_string
@@ -33,7 +34,7 @@ pytestmark = pytest.mark.local_data
 def test_cvw_input_matches_tiffs(tmp_path: Path, dataset: CvwDataset):
     dataset.skip_if_missing()
     result = fcf_bd_converter(
-        input_path=str(dataset.cvw_path),
+        input_parameters=CvwInput(input_path=str(dataset.cvw_path)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(
             output=OutputParameters(dtype="float32"),
@@ -68,7 +69,7 @@ def test_convert_first_n_events_skips_remaining_events(
 ):
     dataset.skip_if_missing()
     result = fcf_bd_converter(
-        input_path=str(dataset.cvw_path),
+        input_parameters=CvwInput(input_path=str(dataset.cvw_path)),
         zarr_dir=str(tmp_path),
         advanced_parameters=AdvancedBDConverterParameters(convert_first_n_events=3),
     )
@@ -76,3 +77,30 @@ def test_convert_first_n_events_skips_remaining_events(
     rois = open_ome_zarr_container(zarr_url).get_roi_table("FOV_ROI_table").rois()
 
     assert [roi.name for roi in rois] == ["0", "1", "2"]
+
+
+def test_cvw_folder_converts_each_file(tmp_path: Path):
+    datasets = [d for d in CVW_DATASETS if d.cvw_path.exists()]
+    if len(datasets) < 2:
+        pytest.skip("Fewer than two local .cvw recordings found")
+    # Folder with the .cvw and FCS files of each recording
+    cvw_dir = tmp_path / "recordings"
+    cvw_dir.mkdir()
+    for dataset in datasets:
+        for path in (dataset.cvw_path, dataset.cvw_path.with_suffix(".fcs")):
+            (cvw_dir / path.name).symlink_to(path)
+
+    result = fcf_bd_converter(
+        input_parameters=CvwInput(input_path=str(cvw_dir)),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(convert_first_n_events=3),
+    )
+
+    # One OME-Zarr per .cvw file, in sorted order, each with its FCS events
+    zarr_urls = [update["zarr_url"] for update in result["image_list_updates"]]
+    expected_names = sorted(sanitize_string(d.name) for d in datasets)
+    assert [Path(url).name for url in zarr_urls] == [
+        f"{name}.ome.zarr" for name in expected_names
+    ]
+    for zarr_url in zarr_urls:
+        assert "fcs_events" in open_ome_zarr_container(zarr_url).list_tables()

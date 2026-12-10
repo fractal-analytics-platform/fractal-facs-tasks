@@ -2,7 +2,6 @@
 
 import logging
 from collections import defaultdict
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -33,8 +32,11 @@ from fcf_ome_zarr.converters.mosaic import (
 )
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
-    MosaicParameters,
+    BDInput,
+    CvwInput,
     OutputDtype,
+    OutputParameters,
+    TiffInput,
 )
 from fcf_ome_zarr.fcs import BdRecordingMeta, FcsEventsTable
 from fcf_ome_zarr.histogram import FovHistogram
@@ -48,64 +50,66 @@ def fcf_bd_converter(
     # Fractal parameters
     zarr_dir: str,
     # Input parameters
-    input_path: str,
-    fcs_file_path: Optional[str] = None,
-    zarr_name: Optional[str] = None,
+    input_parameters: BDInput,
     overwrite: bool = True,
     advanced_parameters: AdvancedBDConverterParameters = Field(  # noqa: B008
         default_factory=AdvancedBDConverterParameters
     ),
 ) -> dict:
-    """Convert BD S8 or A8 images into a single mosaic OME-Zarr image.
+    """Convert BD S8 or A8 images into mosaic OME-Zarr images.
 
     The images are read either from a folder of TIFF files, or reconstructed
-    directly from the raw waveforms of a `.cvw` file.
+    directly from the raw waveforms of `.cvw` files. A folder of `.cvw` files is
+    converted to one OME-Zarr per file.
 
     The images are placed in the mosaic following the chosen layout, and each is
     recorded as a ROI in the "FOV_ROI_table". The "processing_ROI_table" splits
     the mosaic into blocks of whole images, to run downstream tasks block by block.
     The "FOV_histogram_table" holds the per-channel histogram of the image pixels,
     without the padding between images.
-    If an FCS file is given, its raw event data is saved as the "fcs_events"
-    feature table, with the main recording metadata and all its keywords in the
-    table metadata.
+    If an FCS file is given or found, its raw event data is saved as the
+    "fcs_events" feature table, with the main recording metadata and all its
+    keywords in the table metadata.
 
     Args:
         zarr_dir: path of the directory where the new OME-Zarrs will be
             created.
             (standard argument for Fractal tasks, managed by Fractal server).
-        input_path: Path to the BD S8 or A8 recording to convert. Either a
-            folder containing the exported TIFF files, or a `.cvw` waveform
-            file.
-        fcs_file_path: Path to the FCS file of the same recording. If provided,
-            all its events are saved as the "fcs_events" feature table, with
-            its metadata in the table metadata. Must be exported by BD
-            FACSChorus. If None, the task will look for it in the same folder
-            as input_path.
-        zarr_name: Name of the output OME-Zarr, without the ".ome.zarr"
-            extension. If None, the name of the TIFF folder or of the
-            `.cvw` file is used, with special characters replaced by underscores.
+        input_parameters: BD recording to convert, as `.cvw` or TIFF files.
         overwrite (bool): Whether to overwrite an existing OME-Zarr image.
             Defaults to True.
         advanced_parameters: Advanced processing and storage parameters.
     """
-    fake_a_plate = advanced_parameters.output.fake_a_plate
-    add_z_singleton = advanced_parameters.output.add_z_singleton
-    dtype = advanced_parameters.output.dtype
+    # Open all recordings first, to fail before converting anything
+    sources = MosaicSource.from_parameters(input_parameters, advanced_parameters)
+    image_list_updates = [
+        _convert_recording(
+            zarr_dir=zarr_dir,
+            source=source,
+            overwrite=overwrite,
+            output=advanced_parameters.output,
+        )
+        for source in sources
+    ]
+    return {"image_list_updates": image_list_updates}
 
-    logging.info(f"Processing {input_path=}")
-    fcs_path = _find_fcs_file(
-        Path(input_path), fcs_file_path, advanced_parameters.strict_mode
-    )
-    source = _open_source(
-        Path(input_path),
-        advanced_parameters.convert_first_n_events,
-        advanced_parameters.mosaic,
-    )
+
+def _convert_recording(
+    *,
+    zarr_dir: str,
+    source: "MosaicSource",
+    overwrite: bool,
+    output: OutputParameters,
+) -> dict:
+    """Write one recording as a mosaic OME-Zarr and return its image list update."""
+    fake_a_plate = output.fake_a_plate
+    add_z_singleton = output.add_z_singleton
+    dtype = output.dtype
+
     layout = source.layout
+    zarr_name = source.zarr_name
+    logging.info(f"Converting {zarr_name}")
 
-    if zarr_name is None:
-        zarr_name = sanitize_string(source.name)
     # Either the fake plate or the image, depending on fake_a_plate
     mosaic_url = f"{zarr_name}.ome.zarr"
     # Image list attributes, only set for the fake plate
@@ -188,10 +192,10 @@ def fcf_bd_converter(
         IMAGE_ROI_TABLE, image_roi_table, overwrite=overwrite, backend=TABLE_BACKEND
     )
 
-    if fcs_path is not None:
+    if source.fcs_path is not None:
         ome_zarr_container.add_table(
             FCS_EVENTS_TABLE,
-            FcsEventsTable.from_fcs(fcs_path, BdRecordingMeta.from_fcs_text),
+            FcsEventsTable.from_fcs(source.fcs_path, BdRecordingMeta.from_fcs_text),
             overwrite=overwrite,
             backend=TABLE_BACKEND,
         )
@@ -200,36 +204,7 @@ def fcf_bd_converter(
     # Set contrast limits for viewers, from the FOV pixels only
     ome_zarr_container.set_channel_windows(starts_ends=histogram.viewer_windows())
 
-    return {
-        "image_list_updates": [{"zarr_url": str(zarr_url), "attributes": attributes}]
-    }
-
-
-def _find_fcs_file(
-    input_path: Path, fcs_file_path: Optional[str], strict_mode: bool
-) -> Optional[Path]:
-    """Return the FCS file of the recording, or None if there is none.
-
-    If no path is given, a `.cvw` input uses the FCS file with the same name next
-    to it. Without an FCS file, raises in strict mode and warns otherwise.
-    """
-    if fcs_file_path is not None:
-        fcs_path = Path(fcs_file_path)
-        if not fcs_path.is_file():
-            raise FileNotFoundError(f"FCS file {fcs_path} not found")
-        return fcs_path
-
-    if input_path.suffix == ".cvw":
-        fcs_path = input_path.with_suffix(".fcs")
-        if fcs_path.is_file():
-            logging.info(f"Using FCS file {fcs_path} found next to the .cvw file")
-            return fcs_path
-
-    message = f"No FCS file given or found for {input_path}"
-    if strict_mode:
-        raise FileNotFoundError(message)
-    logging.warning(f"{message}, the FCS events are not saved")
-    return None
+    return {"zarr_url": str(zarr_url), "attributes": attributes}
 
 
 def float_to_uint16(img: np.ndarray) -> np.ndarray:
@@ -240,81 +215,169 @@ def float_to_uint16(img: np.ndarray) -> np.ndarray:
 
 
 @dataclass(frozen=True)
-class MosaicSource:
-    """Images to place in the mosaic.
+class _TiffFiles:
+    """TIFF files of a recording, one multi-channel image per file."""
 
-    Attributes:
-        name: Default name of the output OME-Zarr, before sanitizing.
-        layout: Mosaic layout, with the position of each image.
-        read_image: Returns the (c, y, x) float32 image `i`.
-    """
+    paths: list[Path]
 
-    name: str
-    layout: MosaicLayout
-    read_image: Callable[[int], np.ndarray]
-
-
-def _open_source(
-    input_path: Path,
-    convert_first_n_events: Optional[int],
-    mosaic: MosaicParameters,
-) -> MosaicSource:
-    """Pick the TIFF folder or the `.cvw` route, depending on the input path.
-
-    If `convert_first_n_events` is given, only the first N events are used.
-    """
-    if input_path.is_dir():
-        return _open_tiff_folder(input_path, convert_first_n_events, mosaic)
-    if input_path.suffix == ".cvw" and input_path.is_file():
-        return _open_cvw_file(input_path, convert_first_n_events, mosaic)
-    raise ValueError(
-        f"Input path {input_path} is neither a folder of TIFF files nor a .cvw file"
-    )
-
-
-def _open_tiff_folder(
-    tiff_folder: Path, convert_first_n_events: Optional[int], mosaic: MosaicParameters
-) -> MosaicSource:
-    """Images from a folder of TIFF files, one image per file in sorted order.
-
-    TIFF images are in subdirs containing up to 10000 images each, but their ID is
-    unique across the whole folder.
-    """
-    tif_paths = sorted(tiff_folder.rglob("*.tif*"))[:convert_first_n_events]
-
-    def read_image(i: int) -> np.ndarray:
-        with tifffile.TiffFile(tif_paths[i]) as tif:
+    def read_image(self, i: int) -> np.ndarray:
+        """Return the (c, y, x) float32 image `i`."""
+        with tifffile.TiffFile(self.paths[i]) as tif:
             # Load all pages explicitly
             img = tif.asarray(key=slice(None)).astype(np.float32)
         if img.ndim == 2:
-            raise ValueError(f"TIFF image {tif_paths[i]} only contains one channel")
+            raise ValueError(f"TIFF image {self.paths[i]} only contains one channel")
         return img
 
-    metadata = read_tiff_metadata(tif_paths)
-    layout = MosaicLayout(
-        shapes=metadata.shapes,
-        pixel_size=metadata.pixel_size,
-        channel_labels=metadata.channel_labels,
-        parameters=mosaic,
-    )
-    return MosaicSource(name=tiff_folder.name, layout=layout, read_image=read_image)
 
+@dataclass(frozen=True)
+class MosaicSource:
+    """One recording to convert: its images, FCS file and output name.
 
-def _open_cvw_file(
-    cvw_path: Path, convert_first_n_events: Optional[int], mosaic: MosaicParameters
-) -> MosaicSource:
-    """Images reconstructed from a `.cvw` file, one image per event."""
-    cvw = CvwFile(cvw_path)
-    # Image sizes come from the file index, without reconstructing any image
-    n_rows = cvw.n_rows[:convert_first_n_events]
-    pixel_size_y, pixel_size_x = cvw.pixel_size
-    layout = MosaicLayout(
-        shapes=[ImageShape(y=int(n), x=IMAGE_WIDTH) for n in n_rows],
-        pixel_size=PixelSize(y=pixel_size_y, x=pixel_size_x),
-        channel_labels=tuple(sanitize_string(name) for name in cvw.channel_names),
-        parameters=mosaic,
-    )
-    return MosaicSource(name=cvw_path.stem, layout=layout, read_image=cvw.read_image)
+    Attributes:
+        zarr_name: Name of the output OME-Zarr, without the ".ome.zarr" extension.
+        layout: Mosaic layout, with the position of each image.
+        reader: Reads the (c, y, x) float32 image `i` with `read_image(i)`.
+        fcs_path: FCS file of the recording, or None to save no events.
+    """
+
+    zarr_name: str
+    layout: MosaicLayout
+    reader: CvwFile | _TiffFiles
+    fcs_path: Optional[Path]
+
+    @classmethod
+    def from_parameters(
+        cls,
+        input_parameters: BDInput,
+        advanced_parameters: AdvancedBDConverterParameters,
+    ) -> list["MosaicSource"]:
+        """Open each recording of the input, depending on its type."""
+        match input_parameters.input_type:
+            case "tiff":
+                return [cls._from_tiff_folder(input_parameters, advanced_parameters)]
+            case "cvw":
+                return cls._from_cvw_files(input_parameters, advanced_parameters)
+
+    @classmethod
+    def _from_tiff_folder(
+        cls, tiff_input: TiffInput, advanced_parameters: AdvancedBDConverterParameters
+    ) -> "MosaicSource":
+        """Images from a folder of TIFF files, one image per file in sorted order.
+
+        TIFF images are in subdirs containing up to 10000 images each, but their ID
+        is unique across the whole folder. Raises if there are TIFF files at any
+        other depth, e.g. for a folder holding several image folders.
+        The FCS file is used only if its path is given.
+        """
+        tiff_folder = Path(tiff_input.input_path)
+        tif_paths = sorted(tiff_folder.glob("*/*.tif*"))
+        if len(tif_paths) != len(list(tiff_folder.rglob("*.tif*"))):
+            raise ValueError(
+                f"{tiff_folder} has TIFF files outside its direct subfolders. Expected "
+                "a single image folder, with the TIFF files in its numbered subfolders"
+            )
+        if not tif_paths:
+            raise FileNotFoundError(
+                f"No TIFF files found in the subfolders of {tiff_folder}"
+            )
+        tif_paths = tif_paths[: advanced_parameters.convert_first_n_events]
+
+        fcs_path = None
+        if tiff_input.fcs_file_path is not None:
+            fcs_path = Path(tiff_input.fcs_file_path)
+            if not fcs_path.is_file():
+                raise FileNotFoundError(f"FCS file {fcs_path} not found")
+        else:
+            cls._no_fcs_file(
+                f"No FCS file given for {tiff_folder}", advanced_parameters.strict_mode
+            )
+
+        metadata = read_tiff_metadata(tif_paths)
+        layout = MosaicLayout(
+            shapes=metadata.shapes,
+            pixel_size=metadata.pixel_size,
+            channel_labels=metadata.channel_labels,
+            parameters=advanced_parameters.mosaic,
+        )
+        return cls(
+            zarr_name=tiff_input.zarr_name or sanitize_string(tiff_folder.name),
+            layout=layout,
+            reader=_TiffFiles(tif_paths),
+            fcs_path=fcs_path,
+        )
+
+    @classmethod
+    def _from_cvw_files(
+        cls, cvw_input: CvwInput, advanced_parameters: AdvancedBDConverterParameters
+    ) -> list["MosaicSource"]:
+        """Images reconstructed from one or more `.cvw` files, one image per event.
+
+        The input is a `.cvw` file, or a folder: each `.cvw` file directly inside it
+        is its own recording. Each recording is named after its `.cvw` file, and uses
+        the FCS file with the same name next to it. Raises if there is no `.cvw`
+        file, or if two files would give the same OME-Zarr name.
+        """
+        input_path = Path(cvw_input.input_path)
+        if input_path.is_dir():
+            cvw_paths = sorted(input_path.glob("*.cvw"))
+            if not cvw_paths:
+                raise FileNotFoundError(f"No .cvw files found in {input_path}")
+        elif input_path.suffix == ".cvw" and input_path.is_file():
+            cvw_paths = [input_path]
+        else:
+            raise ValueError(
+                f"Input path {input_path} is neither a .cvw file nor a folder"
+            )
+
+        zarr_names = [sanitize_string(path.stem) for path in cvw_paths]
+        duplicates = sorted({name for name in zarr_names if zarr_names.count(name) > 1})
+        if duplicates:
+            raise ValueError(
+                f"Several .cvw files in {input_path} give the same OME-Zarr names: "
+                f"{duplicates}"
+            )
+
+        sources = []
+        for cvw_path, zarr_name in zip(cvw_paths, zarr_names, strict=True):
+            cvw = CvwFile(cvw_path)
+            # Image sizes come from the file index, without reconstructing any image
+            n_rows = cvw.n_rows[: advanced_parameters.convert_first_n_events]
+            pixel_size_y, pixel_size_x = cvw.pixel_size
+            layout = MosaicLayout(
+                shapes=[ImageShape(y=int(n), x=IMAGE_WIDTH) for n in n_rows],
+                pixel_size=PixelSize(y=pixel_size_y, x=pixel_size_x),
+                channel_labels=tuple(sanitize_string(n) for n in cvw.channel_names),
+                parameters=advanced_parameters.mosaic,
+            )
+            sources.append(
+                cls(
+                    zarr_name=zarr_name,
+                    layout=layout,
+                    reader=cvw,
+                    fcs_path=cls._fcs_file_next_to(
+                        cvw_path, advanced_parameters.strict_mode
+                    ),
+                )
+            )
+        return sources
+
+    @classmethod
+    def _fcs_file_next_to(cls, cvw_path: Path, strict_mode: bool) -> Optional[Path]:
+        """Return the FCS file with the same name next to the `.cvw` file, if any."""
+        fcs_path = cvw_path.with_suffix(".fcs")
+        if fcs_path.is_file():
+            logging.info(f"Using FCS file {fcs_path} found next to the .cvw file")
+            return fcs_path
+        cls._no_fcs_file(f"No FCS file found next to {cvw_path}", strict_mode)
+        return None
+
+    @staticmethod
+    def _no_fcs_file(message: str, strict_mode: bool) -> None:
+        """Raise in strict mode, warn otherwise."""
+        if strict_mode:
+            raise FileNotFoundError(message)
+        logging.warning(f"{message}, the FCS events are not saved")
 
 
 def _write_mosaic(
@@ -356,7 +419,7 @@ def _write_mosaic(
             dtype=dtype,
         )
         for i in images:
-            img = source.read_image(i)
+            img = source.reader.read_image(i)
             if img.shape[1:] != layout.shapes[i]:
                 raise ValueError(
                     f"Image {i} has shape {img.shape[1:]}, expected {layout.shapes[i]}"
