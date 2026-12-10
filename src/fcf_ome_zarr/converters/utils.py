@@ -11,6 +11,49 @@ OutputDtype = Literal["uint16", "float32"]
 """Data types the converter can write."""
 
 
+class CvwInput(BaseModel):
+    """BD recording saved as `.cvw` files.
+
+    For each `.cvw` file, the FCS file with the same name next to it is used, and
+    the output OME-Zarr is named after the `.cvw` file.
+    """
+
+    input_type: Literal["cvw"] = "cvw"
+    """Format of the recording."""
+    input_path: str
+    """
+    A `.cvw` file, or a folder: each `.cvw` file directly inside it is converted to
+    its own OME-Zarr.
+    """
+
+
+class TiffInput(BaseModel):
+    """BD recording exported as TIFF files."""
+
+    input_type: Literal["tiff"] = "tiff"
+    """Format of the recording."""
+    input_path: str
+    """
+    Image folder of a single recording, with the TIFF files in its numbered
+    subfolders (`<image folder>/00000000/*.tiff`).
+    """
+    fcs_file_path: Optional[str] = None
+    """
+    FCS file of the recording, exported by BD FACSChorus. If provided, all its events
+    are saved as the "fcs_events" feature table. If None, no events are saved.
+    """
+    zarr_name: Optional[str] = None
+    """
+    Name of the output OME-Zarr, without the ".ome.zarr" extension. If None, the
+    name of the image folder is used, with special characters replaced by
+    underscores.
+    """
+
+
+BDInput = Annotated[CvwInput | TiffInput, Field(discriminator="input_type")]
+"""BD recording to convert, either as `.cvw` or as TIFF files."""
+
+
 class MosaicParameters(BaseModel):
     """How the images are arranged in the mosaic and how it is stored."""
 
@@ -79,6 +122,6 @@ class AdvancedBDConverterParameters(BaseModel):
     convert_first_n_events: Optional[PositiveInt] = None
     """
     If provided, only the first N events are converted: the first N TIFF files of the
-    folder, or the first N events of the `.cvw` file. This is useful for testing with
+    folder, or the first N events of each `.cvw` file. This is useful for testing with
     fewer events. If None, all events are converted.
     """

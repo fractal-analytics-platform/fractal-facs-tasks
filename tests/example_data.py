@@ -8,6 +8,7 @@ from fcf_ome_zarr.converters.fcf_bd_converter import fcf_bd_converter
 from fcf_ome_zarr.converters.utils import (
     AdvancedBDConverterParameters,
     MosaicParameters,
+    TiffInput,
 )
 from fcf_ome_zarr.fcs import BdRecordingMeta
 
@@ -105,9 +106,11 @@ def convert_bd_s8(
 ) -> str:
     """Convert the S8 example TIFFs and return the zarr url."""
     result = fcf_bd_converter(
-        input_path=str(BD_S8_TIFF_DIR),
+        input_parameters=TiffInput(
+            input_path=str(BD_S8_TIFF_DIR),
+            fcs_file_path=None if fcs_file_path is None else str(fcs_file_path),
+        ),
         zarr_dir=str(zarr_dir),
-        fcs_file_path=None if fcs_file_path is None else str(fcs_file_path),
         advanced_parameters=advanced_parameters or AdvancedBDConverterParameters(),
     )
     return result["image_list_updates"][0]["zarr_url"]

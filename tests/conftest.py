@@ -11,10 +11,16 @@ from tests.example_data import BD_S8_TIFF_DIR
 
 @pytest.fixture
 def mixed_tiff_dir(tmp_path: Path) -> Path:
-    """Copy of the example data plus a single-page TIFF without metadata."""
+    """Copy of the example data plus a single-page TIFF without metadata.
+
+    The extra TIFF is in its own subfolder, which sorts last.
+    """
     mixed_dir = tmp_path / "mixed_tiffs"
     shutil.copytree(BD_S8_TIFF_DIR, mixed_dir)
-    tifffile.imwrite(mixed_dir / "bare.tif", np.zeros((20, 30), dtype=np.uint8))
+    (mixed_dir / "99999999").mkdir()
+    tifffile.imwrite(
+        mixed_dir / "99999999" / "bare.tif", np.zeros((20, 30), dtype=np.uint8)
+    )
     return mixed_dir
 
 
@@ -34,6 +40,7 @@ def make_tiff(tmp_path: Path) -> Callable[..., Path]:
         page_names: Sequence[str] | None = None,
     ) -> Path:
         tif_path = tmp_path / name
+        tif_path.parent.mkdir(parents=True, exist_ok=True)
         kwargs = {}
         if pixel_size is not None:
             # Resolution is stored as (x, y) pixels per centimeter
