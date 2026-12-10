@@ -122,15 +122,18 @@ def invert_channel_task(
     background_mode: BackgroundMode = Field(  # noqa: B008
         default_factory=MedianBackground
     ),
+    # Input tables
+    fov_roi_table_name: str = FOV_ROI_TABLE,
+    fov_histogram_table_name: str = FOV_HISTOGRAM_TABLE,
 ) -> None:
     """Invert one channel and add it to the image as "<channel_label>_inv".
 
     The channel is inverted around its background c as max(0, c - x), so that
     objects darker than the background become bright. c is computed over the
-    FOVs from the FOV_histogram_table, or set directly, in the units of the
+    FOVs from the FOV histogram table, or set directly, in the units of the
     image. It is logged. The inverted channel is written only inside the FOVs,
     so the padding between FOVs stays 0. The new channel is added to the
-    FOV_histogram_table, and its window is set from it.
+    FOV histogram table, and its window is set from it.
 
     The image is rewritten with the extra channel next to the input, then
     swapped in place of it. Labels, tables and the FCS metadata are kept.
@@ -140,6 +143,9 @@ def invert_channel_task(
         channel_label (str): Label of the channel to invert.
         background_mode: How the background c is set: the `"median"` (default),
             the `"mean"` or a `"percentile"` of the channel, or a `"custom"` value.
+        fov_roi_table_name (str): Name of the ROI table with one ROI per FOV.
+        fov_histogram_table_name (str): Name of the table with the per-channel
+            histogram of the FOV pixels. The new channel is added to it.
     """
     logger.info(f"{zarr_url=}, {channel_label=}")
 
@@ -158,7 +164,7 @@ def invert_channel_task(
 
     # Background c, leaving out the padding between FOVs
     histogram = FovHistogram.from_table(
-        ome_zarr.get_table_as(FOV_HISTOGRAM_TABLE, GenericTable)
+        ome_zarr.get_table_as(fov_histogram_table_name, GenericTable)
     )
     background = background_mode.compute(histogram, channel_label)
     logger.info(f"Background of {channel_label}: c = {background}")
@@ -185,7 +191,7 @@ def invert_channel_task(
     logger.info(f"Derived image: {derived_image=}")
 
     # Write only inside the FOVs, so the padding stays at 0
-    for roi in ome_zarr.get_roi_table(FOV_ROI_TABLE).rois():
+    for roi in ome_zarr.get_roi_table(fov_roi_table_name).rois():
         derived_image.set_roi(
             roi, image.get_roi_as_numpy(roi), channel_selection=channel_labels
         )
@@ -196,7 +202,7 @@ def invert_channel_task(
     derived_image.consolidate(mode="auto")
 
     derived.add_table(
-        FOV_HISTOGRAM_TABLE,
+        fov_histogram_table_name,
         histogram.to_table(),
         overwrite=True,
         backend=TABLE_BACKEND,

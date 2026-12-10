@@ -103,6 +103,12 @@
             "title": "Overwrite",
             "type": "boolean",
             "description": "Whether to overwrite an existing label image. Defaults to True."
+          },
+          "fov_roi_table_name": {
+            "default": "FOV_ROI_table",
+            "title": "Fov Roi Table Name",
+            "type": "string",
+            "description": "Name of the ROI table with one ROI per FOV."
           }
         },
         "required": [
@@ -232,6 +238,18 @@
             ],
             "title": "Background Mode",
             "description": "How the background c is set: the `\"median\"` (default), the `\"mean\"` or a `\"percentile\"` of the channel, or a `\"custom\"` value."
+          },
+          "fov_roi_table_name": {
+            "default": "FOV_ROI_table",
+            "title": "Fov Roi Table Name",
+            "type": "string",
+            "description": "Name of the ROI table with one ROI per FOV."
+          },
+          "fov_histogram_table_name": {
+            "default": "FOV_histogram_table",
+            "title": "Fov Histogram Table Name",
+            "type": "string",
+            "description": "Name of the table with the per-channel histogram of the FOV pixels. The new channel is added to it."
           }
         },
         "required": [
@@ -555,6 +573,18 @@
             "title": "Overwrite",
             "type": "boolean",
             "description": "Whether to overwrite existing tables. Defaults to True."
+          },
+          "fov_roi_table_name": {
+            "default": "FOV_ROI_table",
+            "title": "Fov Roi Table Name",
+            "type": "string",
+            "description": "Name of the ROI table with one ROI per FOV."
+          },
+          "processing_roi_table_name": {
+            "default": "processing_ROI_table",
+            "title": "Processing Roi Table Name",
+            "type": "string",
+            "description": "Name of the ROI table with the blocks of whole FOVs to process one at a time."
           }
         },
         "required": [

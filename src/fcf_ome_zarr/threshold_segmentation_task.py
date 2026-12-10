@@ -65,11 +65,13 @@ def threshold_segmentation_task(
     sigma: tuple[float, float] = (1.5, 1.0),
     max_size: int = 64,
     overwrite: bool = True,
+    # Input tables
+    fov_roi_table_name: str = FOV_ROI_TABLE,
 ) -> None:
     """Segment cells using automatic thresholding.
 
     Cells are expected to be darker than the background (e.g. light-loss
-    channel). Segmentation runs separately for each ROI of the FOV_ROI_table,
+    channel). Segmentation runs separately for each FOV ROI,
     and label are unique across the entire mosaic.
     Images are expected to be 2D, optionally with a singleton z axis, which is
     preserved in the output label.
@@ -85,6 +87,7 @@ def threshold_segmentation_task(
         max_size (int): Objects with this many pixels or fewer are removed.
         overwrite (bool): Whether to overwrite an existing label image.
             Defaults to True.
+        fov_roi_table_name (str): Name of the ROI table with one ROI per FOV.
     """
     # Use the first of input_paths
     logger.info(f"{zarr_url=}")
@@ -113,7 +116,7 @@ def threshold_segmentation_task(
     logger.info(f"Iterator created: {iterator=}")
 
     # Each FOV holds a single event, so segmentation always runs FOV by FOV
-    table = ome_zarr.get_generic_roi_table(name=FOV_ROI_TABLE)
+    table = ome_zarr.get_generic_roi_table(name=fov_roi_table_name)
     logger.info(f"ROI table retrieved: {table=}")
     iterator = iterator.product(table)
     logger.info(f"Iterator updated with ROI table: {iterator=}")

@@ -212,7 +212,7 @@ class _LabelToEvent:
         if partial:
             raise ValueError(
                 f"FOVs {partial} are not entirely within a block of the "
-                f"{PROCESSING_ROI_TABLE}."
+                "processing ROI table."
             )
 
         in_fov = np.zeros(label.shape[:2], dtype=bool)
@@ -270,6 +270,9 @@ def region_props_features_task(
     output_table_name: str = "region_props_features",
     strict: bool = False,
     overwrite: bool = True,
+    # Input tables
+    fov_roi_table_name: str = FOV_ROI_TABLE,
+    processing_roi_table_name: str = PROCESSING_ROI_TABLE,
 ) -> None:
     """Measure the objects of a label image and save the features as a table.
 
@@ -289,6 +292,9 @@ def region_props_features_task(
             logging a warning. Defaults to False.
         overwrite (bool): Whether to overwrite existing tables.
             Defaults to True.
+        fov_roi_table_name (str): Name of the ROI table with one ROI per FOV.
+        processing_roi_table_name (str): Name of the ROI table with the blocks
+            of whole FOVs to process one at a time.
     """
     logger.info(f"{zarr_url=}")
 
@@ -326,10 +332,10 @@ def region_props_features_task(
     # Process the image one block of the processing ROI table at a time, to keep
     # memory bounded. Blocks hold whole FOVs, so only objects that are not within
     # a single FOV can be split between blocks
-    iterator = iterator.product(ome_zarr.get_roi_table(PROCESSING_ROI_TABLE))
+    iterator = iterator.product(ome_zarr.get_roi_table(processing_roi_table_name))
 
     label_to_event = _LabelToEvent.from_rois(
-        ome_zarr.get_generic_roi_table(name=FOV_ROI_TABLE).rois(), image.pixel_size
+        ome_zarr.get_generic_roi_table(name=fov_roi_table_name).rois(), image.pixel_size
     )
     tables = []
     for input_data, label_data, block in iterator.iter_as_numpy():
