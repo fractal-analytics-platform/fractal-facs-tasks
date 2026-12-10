@@ -20,6 +20,7 @@ TASK_LIST = [
     ParallelTask(
         name="Invert Channel Around Background",
         executable="invert_channel_task.py",
+        meta={"cpus_per_task": 1, "mem": 4000},
         category="Image Processing",
         docs_info="file:docs_info/invert_channel_task.md",
     ),

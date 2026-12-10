@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from ngio import PixelSize, Roi, open_ome_zarr_container
+from ngio import open_ome_zarr_container
 from skimage import measure
 
 from fcf_ome_zarr.converters.utils import (
@@ -14,7 +14,6 @@ from fcf_ome_zarr.converters.utils import (
 )
 from fcf_ome_zarr.region_props_features_task import (
     INTENSITY_PROPERTIES,
-    _LabelToEvent,
     region_props_features_task,
 )
 from fcf_ome_zarr.threshold_segmentation_task import threshold_segmentation_task
@@ -218,21 +217,6 @@ def test_segmentation_errors(
         region_props_features_task(
             zarr_url=zarr_url, label_image_name="cells", strict=True
         )
-
-
-def test_fov_across_blocks():
-    """A FOV sticking out of its block is rejected, not sliced."""
-    pixel_size = PixelSize(x=1.0, y=1.0, z=1.0)
-    fov = Roi.from_values(
-        slices={"y": slice(0, 10), "x": slice(5, 15)}, name="0", space="pixel"
-    )
-    block = Roi.from_values(
-        slices={"y": slice(0, 10), "x": slice(0, 10)}, name=None, space="pixel"
-    )
-    label_to_event = _LabelToEvent.from_rois([fov], pixel_size)
-
-    with pytest.raises(ValueError, match="not entirely within a block"):
-        label_to_event.add_block(np.zeros((10, 10), dtype=np.uint32), block)
 
 
 def test_no_overwrite(zarr_url: str):

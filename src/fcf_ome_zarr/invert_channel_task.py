@@ -16,10 +16,12 @@ from pydantic import BaseModel, Field, validate_call
 from fcf_ome_zarr.constants import (
     FOV_HISTOGRAM_TABLE,
     FOV_ROI_TABLE,
+    PROCESSING_ROI_TABLE,
     TABLE_BACKEND,
     UINT16_MAX_INTENSITY,
 )
 from fcf_ome_zarr.histogram import FovHistogram
+from fcf_ome_zarr.utils import FovBounds
 
 logger = logging.getLogger("invert_channel_task")
 
@@ -125,6 +127,7 @@ def invert_channel_task(
     # Input tables
     fov_roi_table_name: str = FOV_ROI_TABLE,
     fov_histogram_table_name: str = FOV_HISTOGRAM_TABLE,
+    processing_roi_table_name: str = PROCESSING_ROI_TABLE,
 ) -> None:
     """Invert one channel and add it to the image as "<channel_label>_inv".
 
@@ -132,7 +135,8 @@ def invert_channel_task(
     objects darker than the background become bright. c is computed over the
     FOVs from the FOV histogram table, or set directly, in the units of the
     image. It is logged. The inverted channel is written only inside the FOVs,
-    so the padding between FOVs stays 0. The new channel is added to the
+    so the padding between FOVs stays 0. The image is processed one block of
+    the processing ROI table at a time. The new channel is added to the
     FOV histogram table, and its window is set from it.
 
     The image is rewritten with the extra channel next to the input, then
@@ -146,6 +150,8 @@ def invert_channel_task(
         fov_roi_table_name (str): Name of the ROI table with one ROI per FOV.
         fov_histogram_table_name (str): Name of the table with the per-channel
             histogram of the FOV pixels. The new channel is added to it.
+        processing_roi_table_name (str): Name of the ROI table with the blocks
+            of whole FOVs to process one at a time.
     """
     logger.info(f"{zarr_url=}, {channel_label=}")
 
@@ -190,15 +196,24 @@ def invert_channel_task(
     derived_image = derived.get_image()
     logger.info(f"Derived image: {derived_image=}")
 
-    # Write only inside the FOVs, so the padding stays at 0
-    for roi in ome_zarr.get_roi_table(fov_roi_table_name).rois():
+    fovs = FovBounds.from_rois(
+        ome_zarr.get_roi_table(fov_roi_table_name).rois(), image.pixel_size
+    )
+    # Channels first, to pick the input channel out of the block; y and x stay last
+    axes_order = ["c", *(a for a in image.axes if a != "c")]
+    c = channel_labels.index(channel_label)
+    for block in ome_zarr.get_roi_table(processing_roi_table_name).rois():
+        data = image.get_roi_as_numpy(block, axes_order=axes_order)
         derived_image.set_roi(
-            roi, image.get_roi_as_numpy(roi), channel_selection=channel_labels
+            block, data, channel_selection=channel_labels, axes_order=axes_order
         )
-        source_img = image.get_roi_as_numpy(roi, channel_selection=channel_label)
-        inverted = invert(source_img, background)
-        derived_image.set_roi(roi, inverted, channel_selection=inv_label)
-        histogram.add(inv_label, inverted)
+        # Invert only inside the FOVs, so the padding stays at 0
+        _, in_fov = fovs.in_block(block)
+        inverted = np.where(in_fov, invert(data[c : c + 1], background), 0)
+        derived_image.set_roi(
+            block, inverted, channel_selection=inv_label, axes_order=axes_order
+        )
+        histogram.add(inv_label, inverted[..., in_fov])
     derived_image.consolidate(mode="auto")
 
     derived.add_table(

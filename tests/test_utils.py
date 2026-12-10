@@ -1,6 +1,7 @@
 import pytest
+from ngio import PixelSize, Roi
 
-from fcf_ome_zarr.utils import sanitize_string
+from fcf_ome_zarr.utils import FovBounds, sanitize_string
 
 
 @pytest.mark.parametrize(
@@ -32,3 +33,18 @@ from fcf_ome_zarr.utils import sanitize_string
 )
 def test_sanitize_string(value: str, expected: str):
     assert sanitize_string(value) == expected
+
+
+def test_fov_across_blocks():
+    """A FOV sticking out of its block is rejected, not sliced."""
+    pixel_size = PixelSize(x=1.0, y=1.0, z=1.0)
+    fov = Roi.from_values(
+        slices={"y": slice(0, 10), "x": slice(5, 15)}, name="0", space="pixel"
+    )
+    block = Roi.from_values(
+        slices={"y": slice(0, 10), "x": slice(0, 10)}, name=None, space="pixel"
+    )
+    fovs = FovBounds.from_rois([fov], pixel_size)
+
+    with pytest.raises(ValueError, match="not entirely within a block"):
+        fovs.in_block(block)
