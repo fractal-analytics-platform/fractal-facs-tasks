@@ -2,13 +2,11 @@
 
 import itertools
 import logging
-import math
 from dataclasses import dataclass, field
-from typing import Self
 
 import numpy as np
 import polars as pl
-from ngio import PixelSize, Roi, open_ome_zarr_container
+from ngio import Roi, open_ome_zarr_container
 from ngio.iterators import FeatureExtractorIterator
 from ngio.tables import FeatureTable
 from ngio.transforms import ZoomTransform
@@ -21,6 +19,7 @@ from fcf_ome_zarr.constants import (
     PROCESSING_ROI_TABLE,
     TABLE_BACKEND,
 )
+from fcf_ome_zarr.utils import FovBounds
 
 logger = logging.getLogger("region_props_features_task")
 
@@ -147,19 +146,6 @@ def region_props_features_func(
     return props
 
 
-def _pixel_bounds(roi: Roi, pixel_size: PixelSize) -> dict[str, int]:
-    """Whole-pixel yx bounds of a ROI, e.g. {"y_start": 0, "y_stop": 73, ...}.
-
-    Rounded outwards, as ngio does when reading a ROI.
-    """
-    roi_px = roi.to_slicing_dict(pixel_size)
-    bounds = {}
-    for a in "yx":
-        bounds[f"{a}_start"] = math.floor(roi_px[a].start)
-        bounds[f"{a}_stop"] = math.ceil(roi_px[a].stop)
-    return bounds
-
-
 @dataclass
 class _LabelToEvent:
     """Link each label to the FCS event of its FOV, one block at a time.
@@ -169,25 +155,11 @@ class _LabelToEvent:
     - `errors`: the other labels, which touch several FOVs or the padding
     """
 
-    # FCS event and pixel bounds (y_start, y_stop, x_start, x_stop) of each FOV
-    fovs: pl.DataFrame
-    pixel_size: PixelSize
+    fovs: FovBounds
     # Events of the FOVs each label touches, possibly more than one
     label_events: dict[int, set[int]] = field(default_factory=dict)
     # Labels with pixels in the padding between FOVs
     labels_in_padding: set[int] = field(default_factory=set)
-
-    @classmethod
-    def from_rois(cls, fov_rois: list[Roi], pixel_size: PixelSize) -> Self:
-        """Collect the FCS event and pixel bounds of each FOV."""
-        fovs = pl.DataFrame(
-            [
-                # FOV names are the FCS event index
-                {EVENT_INDEX_KEY: int(roi.get_name()), **_pixel_bounds(roi, pixel_size)}
-                for roi in fov_rois
-            ]
-        )
-        return cls(fovs=fovs, pixel_size=pixel_size)
 
     def add_block(self, label: np.ndarray, block: Roi) -> np.ndarray:
         """Record the FOVs and padding touched by the labels of one block.
@@ -195,31 +167,10 @@ class _LabelToEvent:
         `label` has yx as its first two axes. Returns the yx mask of the FOV
         pixels of the block.
         """
-        b = _pixel_bounds(block, self.pixel_size)
-        overlaps = (
-            (pl.col("y_start") < b["y_stop"])
-            & (pl.col("y_stop") > b["y_start"])
-            & (pl.col("x_start") < b["x_stop"])
-            & (pl.col("x_stop") > b["x_start"])
-        )
-        inside = (
-            (pl.col("y_start") >= b["y_start"])
-            & (pl.col("y_stop") <= b["y_stop"])
-            & (pl.col("x_start") >= b["x_start"])
-            & (pl.col("x_stop") <= b["x_stop"])
-        )
-        partial = self.fovs.filter(overlaps & ~inside)[EVENT_INDEX_KEY].to_list()
-        if partial:
-            raise ValueError(
-                f"FOVs {partial} are not entirely within a block of the "
-                f"{PROCESSING_ROI_TABLE}."
-            )
-
-        in_fov = np.zeros(label.shape[:2], dtype=bool)
-        for fov in self.fovs.filter(inside).iter_rows(named=True):
-            y = slice(fov["y_start"] - b["y_start"], fov["y_stop"] - b["y_start"])
-            x = slice(fov["x_start"] - b["x_start"], fov["x_stop"] - b["x_start"])
-            in_fov[y, x] = True
+        fovs, in_fov = self.fovs.in_block(block)
+        for fov in fovs.iter_rows(named=True):
+            y = slice(fov["y_start"], fov["y_stop"])
+            x = slice(fov["x_start"], fov["x_stop"])
             for label_id in np.unique(label[y, x]).tolist():
                 if label_id > 0:
                     self.label_events.setdefault(label_id, set()).add(
@@ -270,6 +221,9 @@ def region_props_features_task(
     output_table_name: str = "region_props_features",
     strict: bool = False,
     overwrite: bool = True,
+    # Input tables
+    fov_roi_table_name: str = FOV_ROI_TABLE,
+    processing_roi_table_name: str = PROCESSING_ROI_TABLE,
 ) -> None:
     """Measure the objects of a label image and save the features as a table.
 
@@ -289,6 +243,9 @@ def region_props_features_task(
             logging a warning. Defaults to False.
         overwrite (bool): Whether to overwrite existing tables.
             Defaults to True.
+        fov_roi_table_name (str): Name of the ROI table with one ROI per FOV.
+        processing_roi_table_name (str): Name of the ROI table with the blocks
+            of whole FOVs to process one at a time.
     """
     logger.info(f"{zarr_url=}")
 
@@ -326,10 +283,13 @@ def region_props_features_task(
     # Process the image one block of the processing ROI table at a time, to keep
     # memory bounded. Blocks hold whole FOVs, so only objects that are not within
     # a single FOV can be split between blocks
-    iterator = iterator.product(ome_zarr.get_roi_table(PROCESSING_ROI_TABLE))
+    iterator = iterator.product(ome_zarr.get_roi_table(processing_roi_table_name))
 
-    label_to_event = _LabelToEvent.from_rois(
-        ome_zarr.get_generic_roi_table(name=FOV_ROI_TABLE).rois(), image.pixel_size
+    label_to_event = _LabelToEvent(
+        FovBounds.from_rois(
+            ome_zarr.get_generic_roi_table(name=fov_roi_table_name).rois(),
+            image.pixel_size,
+        )
     )
     tables = []
     for input_data, label_data, block in iterator.iter_as_numpy():

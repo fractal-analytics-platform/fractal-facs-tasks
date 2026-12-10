@@ -103,6 +103,12 @@
             "title": "Overwrite",
             "type": "boolean",
             "description": "Whether to overwrite an existing label image. Defaults to True."
+          },
+          "fov_roi_table_name": {
+            "default": "FOV_ROI_table",
+            "title": "Fov Roi Table Name",
+            "type": "string",
+            "description": "Name of the ROI table with one ROI per FOV."
           }
         },
         "required": [
@@ -115,9 +121,13 @@
     {
       "name": "Invert Channel Around Background",
       "category": "Image Processing",
-      "docs_info": "### Purpose\n- Invert one channel of the mosaic image, selected by label, and add it as a new channel \"<label>_inv\".\n- The channel is inverted around its background c as max(0, c - x). By default, c is the median of the channel over the FOVs, leaving out the padding between FOVs, read from the \"FOV_histogram_table\". It can also be the mean or a percentile of the channel, or a custom value.\n- Only the FOVs of the \"FOV_ROI_table\" are inverted; the padding between FOVs stays 0.\n\n### Outputs\n- The input image, rewritten in place with the extra \"<label>_inv\" channel; labels, tables and FCS metadata are kept\n- A \"<label>_inv\" column in the \"FOV_histogram_table\", from which the window of the new channel is set\n",
+      "docs_info": "### Purpose\n- Invert one channel of the mosaic image, selected by label, and add it as a new channel \"<label>_inv\".\n- The channel is inverted around its background c as max(0, c - x). By default, c is the median of the channel over the FOVs, leaving out the padding between FOVs, read from the \"FOV_histogram_table\". It can also be the mean or a percentile of the channel, or a custom value.\n- Only the FOVs of the \"FOV_ROI_table\" are inverted; the padding between FOVs stays 0.\n- The image is processed one block of the \"processing_ROI_table\" at a time.\n\n### Outputs\n- The input image, rewritten in place with the extra \"<label>_inv\" channel; labels, tables and FCS metadata are kept\n- A \"<label>_inv\" column in the \"FOV_histogram_table\", from which the window of the new channel is set\n",
       "type": "parallel",
       "executable_parallel": "invert_channel_task.py",
+      "meta_parallel": {
+        "cpus_per_task": 1,
+        "mem": 4000
+      },
       "args_schema_parallel": {
         "$defs": {
           "CustomBackground": {
@@ -232,6 +242,24 @@
             ],
             "title": "Background Mode",
             "description": "How the background c is set: the `\"median\"` (default), the `\"mean\"` or a `\"percentile\"` of the channel, or a `\"custom\"` value."
+          },
+          "fov_roi_table_name": {
+            "default": "FOV_ROI_table",
+            "title": "Fov Roi Table Name",
+            "type": "string",
+            "description": "Name of the ROI table with one ROI per FOV."
+          },
+          "fov_histogram_table_name": {
+            "default": "FOV_histogram_table",
+            "title": "Fov Histogram Table Name",
+            "type": "string",
+            "description": "Name of the table with the per-channel histogram of the FOV pixels. The new channel is added to it."
+          },
+          "processing_roi_table_name": {
+            "default": "processing_ROI_table",
+            "title": "Processing Roi Table Name",
+            "type": "string",
+            "description": "Name of the ROI table with the blocks of whole FOVs to process one at a time."
           }
         },
         "required": [
@@ -555,6 +583,18 @@
             "title": "Overwrite",
             "type": "boolean",
             "description": "Whether to overwrite existing tables. Defaults to True."
+          },
+          "fov_roi_table_name": {
+            "default": "FOV_ROI_table",
+            "title": "Fov Roi Table Name",
+            "type": "string",
+            "description": "Name of the ROI table with one ROI per FOV."
+          },
+          "processing_roi_table_name": {
+            "default": "processing_ROI_table",
+            "title": "Processing Roi Table Name",
+            "type": "string",
+            "description": "Name of the ROI table with the blocks of whole FOVs to process one at a time."
           }
         },
         "required": [
