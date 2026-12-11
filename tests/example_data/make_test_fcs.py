@@ -36,12 +36,18 @@ COLUMNS = [
 FEATURE_PREFIXES = ("Total Intensity (", "Delta CoM (", "Correlation (")
 # Keyword listing the unmixed stains, e.g. "FITC-A,PE-A", also kept
 UNMIXED_KEYWORD = "bdspectral unmixed"
-# Kept when present: plate and well are only written for plate recordings
-KEYWORDS = ["cyt", "creator", "begindatetime", "plateid", "wellid"]
+# Kept when present: plate and well are only written for plate recordings, the
+# unmixed stains for unmixed recordings
+KEYWORDS = ["cyt", "creator", "begindatetime", "plateid", "wellid", UNMIXED_KEYWORD]
 DATA_RECORD = "bdchorusdatarecord"
 DATA_RECORD_FIELDS = ["SchemaVersion", "MappedFluorochromes"]
 # Reduced to the fields read, and DynamicParameters to the kept columns
-PARAMETER_RECORD_FIELDS = ["LaserFilterMirrorId", "DetectorKind", "FluorName"]
+PARAMETER_RECORD_FIELDS = [
+    "LaserFilterMirrorId",
+    "DetectorKind",
+    "DetectorName",
+    "FluorName",
+]
 DYNAMIC_PARAMETER_FIELDS = ["Id", "Kind", "MeasurementIds"]
 
 
