@@ -1,6 +1,7 @@
 """Converter for the BD S8 and A8 cell sorter imaging data at UZH FCF"""
 
 import logging
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +10,7 @@ from typing import Optional
 import ngio
 import numpy as np
 import tifffile
+from ngio import Roi
 from ngio.tables import RoiTable
 from pydantic import Field, validate_call
 from zarr import Array
@@ -39,9 +41,13 @@ from fcf_ome_zarr.converters.utils import (
     TiffInput,
 )
 from fcf_ome_zarr.fcs import BdRecordingMeta, FcsEventsTable
+from fcf_ome_zarr.fcs.bd import bd_waveform_present
 from fcf_ome_zarr.histogram import FovHistogram
 from fcf_ome_zarr.readers.cvw import IMAGE_WIDTH, CvwFile
 from fcf_ome_zarr.utils import sanitize_string
+
+# Event index of a vendor TIFF, from its name, e.g. "Demo recording_00000012.tiff"
+TIFF_EVENT_PATTERN = re.compile(r"_(\d{8})\.tiff?$")
 
 
 @validate_call
@@ -167,7 +173,11 @@ def _convert_recording(
     )
 
     # --- Create ROI table ---
-    rois = [layout.get_roi(i) for i in range(layout.n_images)]
+    # One ROI per image, named after its event index
+    rois = [
+        Roi(name=str(event), slices=layout.get_roi(i).slices, space="world")
+        for i, event in enumerate(source.event_indices)
+    ]
     roi_table = RoiTable(rois=rois)
     ome_zarr_container.add_table(
         FOV_ROI_TABLE, roi_table, overwrite=overwrite, backend=TABLE_BACKEND
@@ -192,10 +202,10 @@ def _convert_recording(
         IMAGE_ROI_TABLE, image_roi_table, overwrite=overwrite, backend=TABLE_BACKEND
     )
 
-    if source.fcs_path is not None:
+    if source.fcs_events is not None:
         ome_zarr_container.add_table(
             FCS_EVENTS_TABLE,
-            FcsEventsTable.from_fcs(source.fcs_path, BdRecordingMeta.from_fcs_text),
+            source.fcs_events,
             overwrite=overwrite,
             backend=TABLE_BACKEND,
         )
@@ -218,33 +228,39 @@ def float_to_uint16(img: np.ndarray) -> np.ndarray:
 class _TiffFiles:
     """TIFF files of a recording, one multi-channel image per file."""
 
-    paths: list[Path]
+    paths: dict[int, Path]
 
-    def read_image(self, i: int) -> np.ndarray:
-        """Return the (c, y, x) float32 image `i`."""
-        with tifffile.TiffFile(self.paths[i]) as tif:
+    def read_image(self, event: int) -> np.ndarray:
+        """Return the (c, y, x) float32 image of event `event`."""
+        with tifffile.TiffFile(self.paths[event]) as tif:
             # Load all pages explicitly
             img = tif.asarray(key=slice(None)).astype(np.float32)
         if img.ndim == 2:
-            raise ValueError(f"TIFF image {self.paths[i]} only contains one channel")
+            raise ValueError(
+                f"TIFF image {self.paths[event]} only contains one channel"
+            )
         return img
 
 
 @dataclass(frozen=True)
 class MosaicSource:
-    """One recording to convert: its images, FCS file and output name.
+    """One recording to convert: its images, FCS events and output name.
 
     Attributes:
         zarr_name: Name of the output OME-Zarr, without the ".ome.zarr" extension.
         layout: Mosaic layout, with the position of each image.
-        reader: Reads the (c, y, x) float32 image `i` with `read_image(i)`.
-        fcs_path: FCS file of the recording, or None to save no events.
+        event_indices: Event index of each image of the layout, i.e. the position
+            of its event in the FCS file.
+        reader: Reads the (c, y, x) float32 image of an event with
+            `read_image(event)`.
+        fcs_events: Events of the FCS file, or None to save no events.
     """
 
     zarr_name: str
     layout: MosaicLayout
+    event_indices: list[int]
     reader: CvwFile | _TiffFiles
-    fcs_path: Optional[Path]
+    fcs_events: Optional[FcsEventsTable]
 
     @classmethod
     def from_parameters(
@@ -263,11 +279,12 @@ class MosaicSource:
     def _from_tiff_folder(
         cls, tiff_input: TiffInput, advanced_parameters: AdvancedBDConverterParameters
     ) -> "MosaicSource":
-        """Images from a folder of TIFF files, one image per file in sorted order.
+        """Images from a folder of TIFF files, one image per file.
 
-        TIFF images are in subdirs containing up to 10000 images each, but their ID
-        is unique across the whole folder. Raises if there are TIFF files at any
-        other depth, e.g. for a folder holding several image folders.
+        TIFF images are in subdirs containing up to 10000 images each. Each file
+        name ends with the event index, unique across the whole folder. Images are
+        in event order. Raises if there are TIFF files at any other depth, e.g.
+        for a folder holding several image folders.
         The FCS file is used only if its path is given.
         """
         tiff_folder = Path(tiff_input.input_path)
@@ -281,19 +298,31 @@ class MosaicSource:
             raise FileNotFoundError(
                 f"No TIFF files found in the subfolders of {tiff_folder}"
             )
-        tif_paths = tif_paths[: advanced_parameters.convert_first_n_events]
+        paths_by_event = {cls._tiff_event_index(path): path for path in tif_paths}
 
-        fcs_path = None
+        fcs_events = None
         if tiff_input.fcs_file_path is not None:
             fcs_path = Path(tiff_input.fcs_file_path)
             if not fcs_path.is_file():
                 raise FileNotFoundError(f"FCS file {fcs_path} not found")
+            fcs_events = FcsEventsTable.from_fcs(
+                fcs_path, BdRecordingMeta.from_fcs_text
+            )
         else:
             cls._no_fcs_file(
                 f"No FCS file given for {tiff_folder}", advanced_parameters.strict_mode
             )
 
-        metadata = read_tiff_metadata(tif_paths)
+        has_image = np.zeros(max(paths_by_event) + 1, dtype=bool)
+        has_image[list(paths_by_event)] = True
+        event_indices = cls._event_indices(
+            has_image,
+            fcs_events,
+            advanced_parameters.convert_first_n_events,
+            tiff_folder,
+        )
+
+        metadata = read_tiff_metadata([paths_by_event[e] for e in event_indices])
         layout = MosaicLayout(
             shapes=metadata.shapes,
             pixel_size=metadata.pixel_size,
@@ -303,20 +332,22 @@ class MosaicSource:
         return cls(
             zarr_name=tiff_input.zarr_name or sanitize_string(tiff_folder.name),
             layout=layout,
-            reader=_TiffFiles(tif_paths),
-            fcs_path=fcs_path,
+            event_indices=event_indices,
+            reader=_TiffFiles(paths_by_event),
+            fcs_events=fcs_events,
         )
 
     @classmethod
     def _from_cvw_files(
         cls, cvw_input: CvwInput, advanced_parameters: AdvancedBDConverterParameters
     ) -> list["MosaicSource"]:
-        """Images reconstructed from one or more `.cvw` files, one image per event.
+        """Images reconstructed from one or more `.cvw` files, one per waveform.
 
-        The input is a `.cvw` file, or a folder: each `.cvw` file directly inside it
-        is its own recording. Each recording is named after its `.cvw` file, and uses
-        the FCS file with the same name next to it. Raises if there is no `.cvw`
-        file, or if two files would give the same OME-Zarr name.
+        Events without a waveform have no image. The input is a `.cvw` file, or a
+        folder: each `.cvw` file directly inside it is its own recording. Each
+        recording is named after its `.cvw` file, and uses the FCS file with the same
+        name next to it. Raises if there is no `.cvw` file, if two files would give
+        the same OME-Zarr name, or if the FCS file does not have the same events.
         """
         input_path = Path(cvw_input.input_path)
         if input_path.is_dir():
@@ -341,11 +372,26 @@ class MosaicSource:
         sources = []
         for cvw_path, zarr_name in zip(cvw_paths, zarr_names, strict=True):
             cvw = CvwFile(cvw_path)
+            fcs_path = cls._fcs_file_next_to(cvw_path, advanced_parameters.strict_mode)
+            fcs_events = None
+            if fcs_path is not None:
+                fcs_events = FcsEventsTable.from_fcs(
+                    fcs_path, BdRecordingMeta.from_fcs_text
+                )
+            event_indices = cls._event_indices(
+                cvw.has_waveform,
+                fcs_events,
+                advanced_parameters.convert_first_n_events,
+                cvw_path,
+            )
+
             # Image sizes come from the file index, without reconstructing any image
-            n_rows = cvw.n_rows[: advanced_parameters.convert_first_n_events]
             pixel_size_y, pixel_size_x = cvw.pixel_size
             layout = MosaicLayout(
-                shapes=[ImageShape(y=int(n), x=IMAGE_WIDTH) for n in n_rows],
+                shapes=[
+                    ImageShape(y=int(cvw.n_rows[e]), x=IMAGE_WIDTH)
+                    for e in event_indices
+                ],
                 pixel_size=PixelSize(y=pixel_size_y, x=pixel_size_x),
                 channel_labels=tuple(sanitize_string(n) for n in cvw.channel_names),
                 parameters=advanced_parameters.mosaic,
@@ -354,10 +400,9 @@ class MosaicSource:
                 cls(
                     zarr_name=zarr_name,
                     layout=layout,
+                    event_indices=event_indices,
                     reader=cvw,
-                    fcs_path=cls._fcs_file_next_to(
-                        cvw_path, advanced_parameters.strict_mode
-                    ),
+                    fcs_events=fcs_events,
                 )
             )
         return sources
@@ -371,6 +416,59 @@ class MosaicSource:
             return fcs_path
         cls._no_fcs_file(f"No FCS file found next to {cvw_path}", strict_mode)
         return None
+
+    @staticmethod
+    def _tiff_event_index(path: Path) -> int:
+        """Event index of a TIFF file, from the end of its name."""
+        match = TIFF_EVENT_PATTERN.search(path.name)
+        if match is None:
+            raise ValueError(
+                f"TIFF file {path} does not end with an 8-digit event index, "
+                "e.g. '_00000012.tiff'"
+            )
+        return int(match.group(1))
+
+    @staticmethod
+    def _event_indices(
+        has_image: np.ndarray,
+        fcs_events: Optional[FcsEventsTable],
+        n_first: Optional[int],
+        source: Path,
+    ) -> list[int]:
+        """Indices of the first `n_first` events with an image, warning about others.
+
+        With FCS events, raises unless each event has an image exactly if its
+        WaveformPresent is 1.
+
+        Args:
+            has_image: Whether each event, from event 0, has an image.
+            fcs_events: Events of the FCS file of the recording, if any.
+            n_first: Number of first events to convert, or None for all.
+            source: Image file or folder, for the messages.
+        """
+        if fcs_events is not None:
+            waveform = bd_waveform_present(fcs_events.lazy_frame)
+            if len(has_image) > len(waveform):
+                raise ValueError(
+                    f"{source} has images up to event {len(has_image) - 1}, but its "
+                    f"FCS file has only {len(waveform)} events"
+                )
+            # The events after the last image have none
+            has_image = np.pad(has_image, (0, len(waveform) - len(has_image)))
+            mismatch = np.flatnonzero(has_image != waveform)
+            if mismatch.size:
+                raise ValueError(
+                    f"Events {mismatch.tolist()} of {source} do not match its FCS "
+                    "file: an event has an image exactly if its WaveformPresent is 1"
+                )
+
+        has_image = has_image[:n_first]
+        skipped = np.flatnonzero(~has_image)
+        if skipped.size:
+            logging.warning(
+                f"{source}: events {skipped.tolist()} have no image and are skipped"
+            )
+        return np.flatnonzero(has_image).tolist()
 
     @staticmethod
     def _no_fcs_file(message: str, strict_mode: bool) -> None:
@@ -419,10 +517,12 @@ def _write_mosaic(
             dtype=dtype,
         )
         for i in images:
-            img = source.reader.read_image(i)
+            event = source.event_indices[i]
+            img = source.reader.read_image(event)
             if img.shape[1:] != layout.shapes[i]:
                 raise ValueError(
-                    f"Image {i} has shape {img.shape[1:]}, expected {layout.shapes[i]}"
+                    f"Image of event {event} has shape {img.shape[1:]}, expected "
+                    f"{layout.shapes[i]}"
                 )
             if dtype == "uint16":
                 img = float_to_uint16(img)

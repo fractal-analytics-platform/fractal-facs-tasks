@@ -83,7 +83,7 @@ def large_tiff_dir(tmp_path: Path, make_tiff: Callable[..., Path]) -> Path:
     """
     tiff_dir = tmp_path / "large_tiffs"
     for i in range(100):
-        make_tiff(f"large_tiffs/00000000/{i:03d}.tif", shape=(2, 200, 300))
+        make_tiff(f"large_tiffs/00000000/img_{i:08d}.tif", shape=(2, 200, 300))
     return tiff_dir
 
 
@@ -448,8 +448,8 @@ def test_cvw_files_with_same_zarr_name_raise(tmp_path: Path):
 
 def test_single_channel_tiffs_raise(tmp_path: Path, make_tiff: Callable[..., Path]):
     tiff_dir = tmp_path / "tiffs"
-    for name in ("a.tif", "b.tif"):
-        make_tiff(f"tiffs/00000000/{name}", shape=(1, 20, 30))
+    for i in range(2):
+        make_tiff(f"tiffs/00000000/img_{i:08d}.tif", shape=(1, 20, 30))
 
     with pytest.raises(ValueError, match="only contains one channel"):
         fcf_bd_converter(
@@ -469,8 +469,9 @@ def test_image_with_unexpected_shape_raises(make_tiff: Callable[..., Path]):
     source = MosaicSource(
         zarr_name="mosaic",
         layout=layout,
-        reader=_TiffFiles([make_tiff("short.tif", shape=(2, 9, 10))]),
-        fcs_path=None,
+        event_indices=[0],
+        reader=_TiffFiles({0: make_tiff("short.tif", shape=(2, 9, 10))}),
+        fcs_events=None,
     )
 
     with pytest.raises(ValueError, match="expected"):
@@ -572,6 +573,69 @@ def test_converter_without_bd_fcs_metadata_raises(
             input_parameters=TiffInput(
                 input_path=str(example_bd_dataset.tiff_dir),
                 fcs_file_path=str(fcs_path),
+            ),
+            zarr_dir=str(tmp_path),
+        )
+
+
+@pytest.fixture
+def tiffs_without_event_1(tmp_path: Path, example_bd_dataset: ExampleBDDataset) -> Path:
+    """Copy of the example TIFFs, without the TIFF of event 1."""
+    tiff_dir = tmp_path / "tiffs"
+    shutil.copytree(example_bd_dataset.tiff_dir, tiff_dir)
+    (tiff_path,) = tiff_dir.glob("*/*_00000001.tif*")
+    tiff_path.unlink()
+    return tiff_dir
+
+
+def _write_fcs_with_waveforms(
+    fcs_path: Path, out_path: Path, waveform_present: list[int]
+) -> None:
+    """Copy of an FCS file, with these WaveformPresent values."""
+    fcs = flowio.FlowData(fcs_path)
+    events = np.frombuffer(fcs.events, dtype=np.float32).reshape(-1, fcs.channel_count)
+    events = events.copy()
+    events[:, fcs.pnn_labels.index("WaveformPresent")] = np.array(
+        waveform_present, dtype=np.uint32
+    ).view(np.float32)
+    with open(out_path, "wb") as fh:
+        flowio.create_fcs(fh, events.ravel(), fcs.pnn_labels, metadata_dict=fcs.text)
+
+
+def test_events_without_tiff_are_skipped(
+    tmp_path: Path,
+    example_bd_dataset: ExampleBDDataset,
+    tiffs_without_event_1: Path,
+    caplog: pytest.LogCaptureFixture,
+):
+    fcs_path = tmp_path / "events.fcs"
+    _write_fcs_with_waveforms(example_bd_dataset.fcs_path, fcs_path, [1, 0, 1, 1])
+
+    result = fcf_bd_converter(
+        input_parameters=TiffInput(
+            input_path=str(tiffs_without_event_1), fcs_file_path=str(fcs_path)
+        ),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(mosaic=EXAMPLE_MOSAIC),
+    )
+
+    # ROIs are named after the event index, all events are in the FCS table
+    ome_zarr = open_ome_zarr_container(result["image_list_updates"][0]["zarr_url"])
+    rois = ome_zarr.get_roi_table("FOV_ROI_table").rois()
+    assert [roi.name for roi in rois] == ["0", "2", "3"]
+    assert len(ome_zarr.get_feature_table("fcs_events").dataframe) == 4
+    assert "events [1] have no image" in caplog.text
+
+
+def test_missing_tiff_of_event_with_waveform_raises(
+    tmp_path: Path, example_bd_dataset: ExampleBDDataset, tiffs_without_event_1: Path
+):
+    # Event 1 has a waveform in the FCS file, so it should have a TIFF
+    with pytest.raises(ValueError, match=r"Events \[1\] .* do not match its FCS"):
+        fcf_bd_converter(
+            input_parameters=TiffInput(
+                input_path=str(tiffs_without_event_1),
+                fcs_file_path=str(example_bd_dataset.fcs_path),
             ),
             zarr_dir=str(tmp_path),
         )

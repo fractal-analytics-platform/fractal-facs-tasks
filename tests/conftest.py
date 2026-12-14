@@ -13,13 +13,15 @@ from tests.example_data import BD_S8_TIFF_DIR
 def mixed_tiff_dir(tmp_path: Path) -> Path:
     """Copy of the example data plus a single-page TIFF without metadata.
 
-    The extra TIFF is in its own subfolder, which sorts last.
+    The extra TIFF is in its own subfolder, which sorts last, and is the next
+    event after the example TIFFs.
     """
     mixed_dir = tmp_path / "mixed_tiffs"
     shutil.copytree(BD_S8_TIFF_DIR, mixed_dir)
     (mixed_dir / "99999999").mkdir()
     tifffile.imwrite(
-        mixed_dir / "99999999" / "bare.tif", np.zeros((20, 30), dtype=np.uint8)
+        mixed_dir / "99999999" / "bare_00000004.tif",
+        np.zeros((20, 30), dtype=np.uint8),
     )
     return mixed_dir
 

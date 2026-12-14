@@ -4,6 +4,8 @@ import json
 from datetime import datetime
 from typing import Literal, NamedTuple, Self
 
+import numpy as np
+import polars as pl
 from pydantic import BaseModel, field_serializer
 
 from fcf_ome_zarr.utils import sanitize_string
@@ -19,6 +21,8 @@ _IMAGING_LASER = "Imaging"
 _ID_SEPARATOR = "_|_"
 # Keyword listing the spectrally unmixed parameters, e.g. "FITC-A,PE-A"
 _UNMIXED_KEYWORD = "bdspectral unmixed"
+# Integer parameter, 1 for events with a recorded waveform, 0 otherwise
+_WAVEFORM_PRESENT = "WaveformPresent"
 
 
 class BdRecordingMeta(BaseModel):
@@ -149,3 +153,13 @@ def bd_parameters(fcs_text: dict[str, str]) -> dict[str, BdParameter]:
         else:
             parameters[name] = BdParameter("event", name, ())
     return parameters
+
+
+def bd_waveform_present(events: pl.LazyFrame) -> np.ndarray:
+    """Whether each event has a recorded waveform, in event order.
+
+    Events without a waveform have no image.
+    """
+    return (
+        events.select(pl.col(_WAVEFORM_PRESENT) == 1).collect().to_series().to_numpy()
+    )

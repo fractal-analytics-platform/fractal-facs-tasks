@@ -63,6 +63,32 @@ def test_cvw_input_matches_tiffs(tmp_path: Path, dataset: CvwDataset):
         assert error <= MAX_RELATIVE_ERROR, f"event {event}: relative error {error}"
 
 
+@pytest.mark.parametrize(
+    "dataset", [d for d in CVW_DATASETS if d.empty_events], ids=lambda d: d.name
+)
+def test_events_without_waveform_are_skipped(
+    tmp_path: Path, dataset: CvwDataset, caplog: pytest.LogCaptureFixture
+):
+    dataset.skip_if_missing()
+    # Up to the event after the last empty one
+    n_events = max(dataset.empty_events) + 2
+    result = fcf_bd_converter(
+        input_parameters=CvwInput(input_path=str(dataset.cvw_path)),
+        zarr_dir=str(tmp_path),
+        advanced_parameters=AdvancedBDConverterParameters(
+            convert_first_n_events=n_events
+        ),
+    )
+    ome_zarr = open_ome_zarr_container(result["image_list_updates"][0]["zarr_url"])
+    rois = ome_zarr.get_roi_table("FOV_ROI_table").rois()
+
+    # ROIs are named after the event index, without the empty events
+    assert [roi.name for roi in rois] == [
+        str(i) for i in range(n_events) if i not in dataset.empty_events
+    ]
+    assert f"events {list(dataset.empty_events)} have no image" in caplog.text
+
+
 @pytest.mark.parametrize("dataset", CVW_DATASETS, ids=lambda d: d.name)
 def test_convert_first_n_events_skips_remaining_events(
     tmp_path: Path, dataset: CvwDataset
