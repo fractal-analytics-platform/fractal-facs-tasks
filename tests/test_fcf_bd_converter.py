@@ -611,12 +611,15 @@ def test_events_without_tiff_are_skipped(
     fcs_path = tmp_path / "events.fcs"
     _write_fcs_with_waveforms(example_bd_dataset.fcs_path, fcs_path, [1, 0, 1, 1])
 
+    # The first 3 events with an image
     result = fcf_bd_converter(
         input_parameters=TiffInput(
             input_path=str(tiffs_without_event_1), fcs_file_path=str(fcs_path)
         ),
         zarr_dir=str(tmp_path),
-        advanced_parameters=AdvancedBDConverterParameters(mosaic=EXAMPLE_MOSAIC),
+        advanced_parameters=AdvancedBDConverterParameters(
+            mosaic=EXAMPLE_MOSAIC, convert_first_n_events=3
+        ),
     )
 
     # ROIs are named after the event index, all events are in the FCS table

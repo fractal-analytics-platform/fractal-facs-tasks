@@ -436,7 +436,7 @@ class MosaicSource:
         n_first: Optional[int],
         source: Path,
     ) -> list[int]:
-        """Indices of the first `n_first` events with an image, warning about others.
+        """Indices of the first `n_first` events with an image, warning about skipped.
 
         With FCS events, raises unless each event has an image exactly if its
         WaveformPresent is 1.
@@ -444,7 +444,7 @@ class MosaicSource:
         Args:
             has_image: Whether each event, from event 0, has an image.
             fcs_events: Events of the FCS file of the recording, if any.
-            n_first: Number of first events to convert, or None for all.
+            n_first: Number of events with an image to convert, or None for all.
             source: Image file or folder, for the messages.
         """
         if fcs_events is not None:
@@ -463,13 +463,14 @@ class MosaicSource:
                     "file: an event has an image exactly if its WaveformPresent is 1"
                 )
 
-        has_image = has_image[:n_first]
-        skipped = np.flatnonzero(~has_image)
+        events = np.flatnonzero(has_image)[:n_first]
+        # Events without an image, up to the last converted one
+        skipped = np.flatnonzero(~has_image[: events[-1] + 1 if events.size else None])
         if skipped.size:
             logging.warning(
                 f"{source}: events {skipped.tolist()} have no image and are skipped"
             )
-        return np.flatnonzero(has_image).tolist()
+        return events.tolist()
 
     @staticmethod
     def _no_fcs_file(message: str, strict_mode: bool) -> None:
