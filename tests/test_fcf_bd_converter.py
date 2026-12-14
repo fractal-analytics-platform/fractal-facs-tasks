@@ -516,16 +516,8 @@ def test_converter_writes_fcs_events_table(
     df = table.dataframe
 
     # Raw parameter names are kept, not sanitized
-    assert list(df.columns) == [
-        "FSC-A",
-        "FSC-H",
-        "SSC (Imaging)-A",
-        "LightLoss (Imaging)-A",
-        "Size (FSC)",
-        "Total Intensity (FSC)",
-        "Time",
-        "SpectralEventWidth",
-    ]
+    fcs = flowio.FlowData(example_bd_dataset.fcs_path, only_text=True)
+    assert list(df.columns) == fcs.pnn_labels
     assert (df.dtypes == np.float32).all()
 
     # One row per event, indexed like the FOV ROIs

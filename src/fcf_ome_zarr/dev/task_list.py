@@ -42,4 +42,12 @@ TASK_LIST = [
         tags=["Region Properties", "Intensity", "Morphology"],
         docs_info="file:docs_info/region_props_features_task.md",
     ),
+    ParallelTask(
+        name="Join FCS Events",
+        executable="join_fcs_events_task.py",
+        meta={"cpus_per_task": 1, "mem": 4000},
+        category="Measurement",
+        tags=["FACS"],
+        docs_info="file:docs_info/join_fcs_events_task.md",
+    ),
 ]
