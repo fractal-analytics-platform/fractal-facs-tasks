@@ -58,13 +58,23 @@ class FcsEventsTable(FeatureTableV1):
         `read_recording` builds the recording metadata of the instrument from the
         TEXT keywords, e.g. `BdRecordingMeta.from_fcs_text`.
 
-        Columns are the raw ($PnN) parameter names, unchanged. Values are read
-        as float32, even for parameters stored as integers. The `event_index` is
-        the position of the event in the file.
+        Columns are the raw ($PnN) parameter names, unchanged. Values are raw,
+        as float32, or as uint32 for integer parameters. The `event_index` is the
+        position of the event in the file.
         """
         fcs = flowio.FlowData(fcs_path)
-        events = fcs.as_array(preprocess=False).astype(np.float32)
+        # Raw float32 values, without the float64 conversion of `as_array`
+        events = np.frombuffer(fcs.events, dtype=np.float32).reshape(
+            -1, fcs.channel_count
+        )
         data = pl.DataFrame(events, schema=fcs.pnn_labels, orient="row")
+        # flowio reads all values as float32: the integer parameters (FCS 3.2
+        # `$PnDATATYPE` "I") are read back as uint32, from the same bits
+        data = data.with_columns(
+            pl.Series(name, events[:, n].view(np.uint32))
+            for n, name in enumerate(fcs.pnn_labels)
+            if fcs.text.get(f"p{n + 1}datatype") == "I"
+        )
         data = data.with_columns(pl.Series(EVENT_INDEX_KEY, np.arange(len(data))))
         meta = FcsEventsMeta(
             index_key=EVENT_INDEX_KEY,

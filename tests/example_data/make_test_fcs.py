@@ -3,7 +3,8 @@
 The full exports (~17 MB, 10000 events x 418 parameters) are too big to commit.
 This keeps only the first events, matching the example TIFFs, a few parameters,
 the imaging features of all channels and pairs, and the unmixed stains. The raw
-values are written as float32, so they are bit-identical to the source.
+values are written as float32, so they are bit-identical to the source. The
+parameters keep their `$PnDATATYPE` and `$PnR`, needed to read back the integer ones.
 Of the TEXT metadata, only the BD keywords read by the converter are kept, and the
 "bdchorusdatarecord" JSON is reduced to the fields it reads. flowio writes the
 other standard keywords.
@@ -31,6 +32,9 @@ COLUMNS = [
     "SpectralEventWidth",
     "ImgB1 (535)-A",
     "B2 (515)-A",
+    # Integer parameters
+    "PhaseOffset",
+    "WaveformPresent",
 ]
 # Imaging features also kept, for all channels and channel pairs
 FEATURE_PREFIXES = ("Total Intensity (", "Delta CoM (", "Correlation (")
@@ -70,6 +74,12 @@ def main(full_fcs_path: Path, output_fcs_path: Path) -> None:
     events = fcs.as_array(preprocess=False)[:N_EVENTS, col_idx].astype(np.float32)
 
     metadata = {key: fcs.text[key] for key in KEYWORDS if key in fcs.text}
+    # Data type and range of each parameter, renumbered as kept
+    for new_n, old_idx in enumerate(col_idx, start=1):
+        datatype = fcs.text.get(f"p{old_idx + 1}datatype")
+        if datatype is not None:
+            metadata[f"p{new_n}datatype"] = datatype
+            metadata[f"p{new_n}r"] = fcs.text[f"p{old_idx + 1}r"]
     config = json.loads(fcs.text[DATA_RECORD])["RecordingConfiguration"]
     reduced = {k: config[k] for k in DATA_RECORD_FIELDS}
     reduced["ParameterRecords"] = [

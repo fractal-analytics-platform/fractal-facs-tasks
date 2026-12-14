@@ -518,7 +518,11 @@ def test_converter_writes_fcs_events_table(
     # Raw parameter names are kept, not sanitized
     fcs = flowio.FlowData(example_bd_dataset.fcs_path, only_text=True)
     assert list(df.columns) == fcs.pnn_labels
-    assert (df.dtypes == np.float32).all()
+    # Integer parameters as uint32, the others as float32
+    integer = {"PhaseOffset", "WaveformPresent"}
+    assert {c: df[c].dtype for c in df.columns} == {
+        c: np.uint32 if c in integer else np.float32 for c in df.columns
+    }
 
     # One row per event, indexed like the FOV ROIs
     rois = ome_zarr.get_roi_table("FOV_ROI_table").rois()
@@ -530,6 +534,8 @@ def test_converter_writes_fcs_events_table(
     assert df.loc[1, "Size (FSC)"] == expected["Size (FSC)"]
     assert df.loc[1, "SpectralEventWidth"] == expected["SpectralEventWidth"]
     assert df.loc[1, "Time"] == pytest.approx(expected["Time"])
+    assert df.loc[1, "PhaseOffset"] == expected["PhaseOffset"]
+    assert df.loc[1, "WaveformPresent"] == expected["WaveformPresent"]
 
 
 def test_converter_writes_fcs_metadata(
