@@ -7,7 +7,8 @@ Layout:
     - Header: `b"CHORWAVE"` magic, number of columns, number of events and the
       offset of the JSON block.
     - Records: per event, `T x n_columns` interleaved uint16 samples followed by
-      a 4096-byte footer.
+      a 4096-byte footer. Events without a waveform have an empty record, of
+      length 0 in the index.
     - Index: the `24 * n_events` bytes just before the JSON. Per event, three
       uint64 values: event number, record offset, record length.
     - JSON: from the JSON offset to the end of the file.
@@ -118,16 +119,26 @@ class CvwFile:
 
     @cached_property
     def n_samples(self) -> np.ndarray:
-        """Number of samples `T` per column, for each record."""
-        sample_bytes = self._index["length"] - FOOTER_BYTES
-        return (sample_bytes // (SAMPLE_DTYPE.itemsize * self.n_columns)).astype(
-            np.int64
-        )
+        """Number of samples `T` per column, for each record.
+
+        Negative for empty records, which are shorter than the footer.
+        """
+        # Signed, so that empty records do not wrap around
+        sample_bytes = self._index["length"].astype(np.int64) - FOOTER_BYTES
+        return sample_bytes // (SAMPLE_DTYPE.itemsize * self.n_columns)
 
     @cached_property
     def n_rows(self) -> np.ndarray:
-        """Number of image rows `J` for each record."""
-        return (self.n_samples - WINDOW_SAMPLES) // WINDOW_HOP + 1
+        """Number of image rows `J` for each record, 0 for records without image."""
+        return np.maximum((self.n_samples - WINDOW_SAMPLES) // WINDOW_HOP + 1, 0)
+
+    @cached_property
+    def has_waveform(self) -> np.ndarray:
+        """Whether each record has a waveform with at least one image row.
+
+        Records of events without a waveform are empty in the file.
+        """
+        return self.n_rows > 0
 
     def image_shape(self, i: int) -> tuple[int, int]:
         """(rows, width) of the image of event `i`, from the index alone."""
@@ -224,8 +235,11 @@ class CvwFile:
             Read-only `(T, n_columns)` uint16 view into the memory-mapped file.
 
         Raises:
-            ValueError: If the record footer does not match the index.
+            ValueError: If the event has no waveform, or if the record footer does
+                not match the index.
         """
+        if not self.has_waveform[i]:
+            raise ValueError(f"{self.path}: event {i} has no waveform")
         offset = int(self._index["offset"][i])
         sample_end = offset + int(self._index["length"][i]) - FOOTER_BYTES
 

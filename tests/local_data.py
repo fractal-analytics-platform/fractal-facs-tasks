@@ -36,6 +36,8 @@ class CvwDataset:
     tiff_dir_name: str
     n_columns: int
     has_compensation: bool
+    # Events without a waveform, with an empty record
+    empty_events: tuple[int, ...] = ()
 
     @property
     def dir(self) -> Path:
@@ -79,6 +81,13 @@ CVW_DATASETS = [
         ),
         n_columns=6,
         has_compensation=True,
+    ),
+    CvwDataset(
+        name="C02-Chill 12 nM PMA fully stained_001",
+        tiff_dir_name="C02-Chill 12 nM PMA fully stained_001_images_20261111_0929_38",
+        n_columns=6,
+        has_compensation=True,
+        empty_events=(743,),
     ),
 ]
 
