@@ -47,7 +47,7 @@ class ExampleBDDataset:
     # (y, x) size of the 2 x 2 mosaic with EXAMPLE_MOSAIC, set by the largest TIFF
     mosaic_size: tuple[int, int]
     # Raw values of event 1 in the full FCS export
-    fcs_event_1: dict[str, float]
+    fcs_event_1: dict[str, float | int]
     # BD metadata of the FCS file
     recording: BdRecordingMeta
 
@@ -62,6 +62,8 @@ EXAMPLE_BD_DATASETS = {
             "Size (FSC)": 1179,
             "SpectralEventWidth": 4675,
             "Time": 0.41319016,
+            "PhaseOffset": 252,
+            "WaveformPresent": 1,
         },
         recording=BdRecordingMeta(
             instrument="FACSDiscover S8",
@@ -80,6 +82,8 @@ EXAMPLE_BD_DATASETS = {
             "Size (FSC)": 1410,
             "SpectralEventWidth": 5684,
             "Time": 4.32101488,
+            "PhaseOffset": 0,
+            "WaveformPresent": 1,
         },
         recording=BdRecordingMeta(
             instrument="FACSDiscover A8",
