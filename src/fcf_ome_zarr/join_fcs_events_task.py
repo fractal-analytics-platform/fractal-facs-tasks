@@ -5,8 +5,9 @@ from typing import NamedTuple
 
 import polars as pl
 from ngio import open_ome_zarr_container
-from ngio.tables import FeatureTable
+from ngio.tables import FeatureTable, GenericTable
 from pydantic import validate_call
+from pydantic.alias_generators import to_snake
 
 from fcf_ome_zarr.constants import (
     EVENT_INDEX_KEY,
@@ -26,11 +27,14 @@ IMAGE_SOURCE = "IMG"
 FCS_SOURCE = "FCS"
 # Number of objects linked to the same FCS event
 N_LABELS_COLUMN = "n_labels"
+# Columns describing the features in the tidy table
+TIDY_COLUMNS = ["source", "feature", "channel_1", "channel_2"]
 
 # BD imaging features with a direct counterpart in the region props features
 BD_FEATURE_NAMES = {
     "Total Intensity": "intensity_total",
     "Max Intensity": "intensity_max",
+    "Delta CoM": "delta_com",
 }
 # BD pulse measurements
 BD_PULSE_NAMES = {
@@ -96,18 +100,39 @@ def _fcs_columns(
         channels = parameter.channels
         if parameter.type == "imaging_feature":
             feature = BD_FEATURE_NAMES.get(
-                parameter.feature, _name(parameter.feature).lower()
+                parameter.feature, to_snake(_name(parameter.feature))
             )
             # Pairs in the order of the image channels, as in the region props
             channels = tuple(sorted(channels, key=order.index))
         elif parameter.type in ("pulse", "unmixed"):
             feature = BD_PULSE_NAMES[parameter.feature]
         else:
-            feature = _name(parameter.feature)
+            feature = to_snake(_name(parameter.feature))
         joined[name] = JoinedColumn(
             FCS_SOURCE, feature, tuple(channel_names.get(c, _name(c)) for c in channels)
         )
     return joined
+
+
+def _tidy(
+    wide: pl.DataFrame, columns: list[JoinedColumn], index: list[str]
+) -> pl.DataFrame:
+    """Long-form table, with one row per object and feature."""
+    rows = []
+    for column in columns:
+        # Features have at most two channels, e.g. "delta_com-FSC-SSC"
+        channel_1, channel_2 = column.channels + (None,) * (2 - len(column.channels))
+        rows.append((column.name, column.source, column.feature, channel_1, channel_2))
+    features = pl.DataFrame(rows, schema=["column", *TIDY_COLUMNS], orient="row").cast(
+        pl.String
+    )
+    return (
+        wide.with_columns(pl.col(features["column"]).cast(pl.Float64))
+        .unpivot(on=features["column"], index=index, variable_name="column")
+        .join(features, on="column", how="left", validate="m:1")
+        .select(*index, *TIDY_COLUMNS, "value")
+        .sort("label", maintain_order=True)
+    )
 
 
 @validate_call
@@ -131,9 +156,13 @@ def join_fcs_events_task(
     "FCS_intensity_total-FITC". The "n_labels" column counts the objects of
     each event, whose FCS parameters are repeated for each of them.
 
+    Also writes the same values as a tidy table, "<output_table_name>_tidy", with
+    one row per object and feature: its source, feature and channels, and value.
+
     Args:
         zarr_url (str): URL to the OME-Zarr container
-        output_table_name (str): Name for the output feature table.
+        output_table_name (str): Name for the output feature table. The tidy
+            table is named after it, with the "_tidy" suffix.
         overwrite (bool): Whether to overwrite an existing table.
             Defaults to True.
         region_props_table_name (str): Name of the table written by the Region
@@ -178,15 +207,20 @@ def join_fcs_events_task(
         .sort("label")
     )
 
-    ome_zarr.add_table(
-        name=output_table_name,
-        table=FeatureTable(
-            table_data=joined, reference_label=region_props.reference_label
+    tidy_table_name = f"{output_table_name}_tidy"
+    tidy = _tidy(joined, list(columns.values()), [*keys, N_LABELS_COLUMN])
+
+    for table_name, table in (
+        (
+            output_table_name,
+            FeatureTable(joined, reference_label=region_props.reference_label),
         ),
-        overwrite=overwrite,
-        backend=TABLE_BACKEND,
-    )
-    logger.info(f"Table {output_table_name} written.")
+        (tidy_table_name, GenericTable(tidy)),
+    ):
+        ome_zarr.add_table(
+            name=table_name, table=table, overwrite=overwrite, backend=TABLE_BACKEND
+        )
+    logger.info(f"Tables {output_table_name} and {tidy_table_name} written.")
 
 
 if __name__ == "__main__":

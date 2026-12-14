@@ -62,8 +62,32 @@ def test_join(zarr_url: str):
     assert f"IMG_{pair}" in df.columns
     # Other FCS parameters and region props features
     assert df.loc[5, "FCS_pulse_area-B2_515"] == fcs.loc[0, "B2 (515)-A"]
-    assert df.loc[5, "FCS_Time"] == fcs.loc[0, "Time"]
+    assert df.loc[5, "FCS_time"] == fcs.loc[0, "Time"]
     assert "IMG_inertia_tensor_eigvals_0" in df.columns
+
+
+def test_tidy(zarr_url: str):
+    join_fcs_events_task(zarr_url=zarr_url)
+
+    ome_zarr = open_ome_zarr_container(zarr_url)
+    wide = ome_zarr.get_feature_table(TABLE_NAME).dataframe
+    tidy = ome_zarr.get_table(f"{TABLE_NAME}_tidy").lazy_frame.collect()
+    # One row per object and feature
+    assert tidy.height == wide.shape[0] * (wide.shape[1] - 2)
+    pair = tidy.filter(
+        label=2,
+        source="FCS",
+        feature="delta_com",
+        channel_1="LightLoss_Imaging",
+        channel_2="SSC_Imaging",
+    )
+    assert (
+        pair["value"].item()
+        == wide.loc[2, "FCS_delta_com-LightLoss_Imaging-SSC_Imaging"]
+    )
+    eigval = tidy.filter(label=5, feature="inertia_tensor_eigvals_0")
+    assert eigval["source"].item() == "IMG"
+    assert eigval["channel_1"].item() is None
 
 
 def test_missing_events_raise(zarr_url: str):
