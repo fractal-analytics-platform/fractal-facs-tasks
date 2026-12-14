@@ -15,6 +15,10 @@ FCS_EVENTS_TABLE: Final = "fcs_events"
 # Per-channel histogram of the FOV pixels, without the padding between FOVs
 FOV_HISTOGRAM_TABLE: Final = "FOV_histogram_table"
 
+# Default names of the tables written by the measurement tasks
+REGION_PROPS_TABLE: Final = "region_props_features"
+JOINED_FEATURES_TABLE: Final = "joined_features"
+
 # Column of the FOV histogram table holding the start value of each bin
 HISTOGRAM_BIN_COLUMN: Final = "bin_start"
 # Number of histogram bins of float32 images, evenly spaced over

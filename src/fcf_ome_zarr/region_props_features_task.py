@@ -17,6 +17,7 @@ from fcf_ome_zarr.constants import (
     EVENT_INDEX_KEY,
     FOV_ROI_TABLE,
     PROCESSING_ROI_TABLE,
+    REGION_PROPS_TABLE,
     TABLE_BACKEND,
 )
 from fcf_ome_zarr.utils import FovBounds
@@ -218,7 +219,7 @@ def region_props_features_task(
     zarr_url: str,
     # Input parameters
     label_image_name: str,
-    output_table_name: str = "region_props_features",
+    output_table_name: str = REGION_PROPS_TABLE,
     strict: bool = False,
     overwrite: bool = True,
     # Input tables
