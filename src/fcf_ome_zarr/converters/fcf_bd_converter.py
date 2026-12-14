@@ -71,6 +71,7 @@ def fcf_bd_converter(
     The images are placed in the mosaic following the chosen layout, and each is
     recorded as a ROI in the "FOV_ROI_table". The "processing_ROI_table" splits
     the mosaic into blocks of whole images, to run downstream tasks block by block.
+    Events recorded without an image are skipped, with a warning.
     The "FOV_histogram_table" holds the per-channel histogram of the image pixels,
     without the padding between images.
     If an FCS file is given or found, its raw event data is saved as the

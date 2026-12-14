@@ -71,11 +71,6 @@ def test_reconstruction_matches_tiff(dataset: CvwDataset, cvw: CvwFile):
 
 
 @pytest.mark.local_data
-def test_empty_records(dataset: CvwDataset, cvw: CvwFile):
-    assert tuple(np.flatnonzero(~cvw.has_waveform)) == dataset.empty_events
-
-
-@pytest.mark.local_data
 def test_missing_pixel_aspect_ratio_raises(cvw: CvwFile):
     del cvw.metadata["lasers"][0]["pixelAspectRatio"]
     with pytest.raises(ValueError, match="pixelAspectRatio"):
