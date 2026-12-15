@@ -698,16 +698,20 @@ def test_cvw_without_fcs_next_to_it_warns(
     assert "No FCS file found next to" in caplog.text
 
 
+@pytest.mark.parametrize("input_folder", [True, False], ids=["folder", "file"])
 def test_recording_without_images_is_skipped(
     tmp_path: Path,
     make_index_only_cvw: Callable[..., Path],
     caplog: pytest.LogCaptureFixture,
+    input_folder: bool,
 ):
-    # A folder with only an empty recording: skipped, then nothing is left
-    cvw_dir = make_index_only_cvw("cvw/empty.cvw", []).parent
+    # A single empty recording, or a folder with only it: skipped, nothing is left
+    cvw_path = make_index_only_cvw("cvw/empty.cvw", [])
+    input_path = cvw_path.parent if input_folder else cvw_path
 
     with pytest.raises(ValueError, match="No images to convert"):
         fcf_bd_converter(
-            input_parameters=CvwInput(input_path=str(cvw_dir)), zarr_dir=str(tmp_path)
+            input_parameters=CvwInput(input_path=str(input_path)),
+            zarr_dir=str(tmp_path),
         )
     assert "empty.cvw has no images, it is skipped" in caplog.text
