@@ -347,8 +347,9 @@ class MosaicSource:
         Events without a waveform have no image. The input is a `.cvw` file, or a
         folder: each `.cvw` file directly inside it is its own recording. Each
         recording is named after its `.cvw` file, and uses the FCS file with the same
-        name next to it. Raises if there is no `.cvw` file, if two files would give
-        the same OME-Zarr name, or if the FCS file does not have the same events.
+        name next to it. Recordings without images are skipped. Raises if there is no
+        `.cvw` file, if two files would give the same OME-Zarr name, if the FCS file
+        does not have the same events, or if no recording has images.
         """
         input_path = Path(cvw_input.input_path)
         if input_path.is_dir():
@@ -373,6 +374,9 @@ class MosaicSource:
         sources = []
         for cvw_path, zarr_name in zip(cvw_paths, zarr_names, strict=True):
             cvw = CvwFile(cvw_path)
+            if not cvw.has_waveform.any():
+                logging.warning(f"{cvw_path} has no images, it is skipped")
+                continue
             fcs_path = cls._fcs_file_next_to(cvw_path, advanced_parameters.strict_mode)
             fcs_events = None
             if fcs_path is not None:
@@ -406,6 +410,8 @@ class MosaicSource:
                     fcs_events=fcs_events,
                 )
             )
+        if not sources:
+            raise ValueError(f"No images to convert in {input_path}")
         return sources
 
     @classmethod

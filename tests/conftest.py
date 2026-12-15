@@ -6,6 +6,13 @@ import numpy as np
 import pytest
 import tifffile
 
+from fcf_ome_zarr.readers.cvw import (
+    CVW_MAGIC,
+    HEADER_JSON_OFFSET,
+    HEADER_N_COLUMNS_OFFSET,
+    HEADER_N_EVENTS_OFFSET,
+    INDEX_DTYPE,
+)
 from tests.example_data import BD_S8_TIFF_DIR
 
 
@@ -65,3 +72,34 @@ def make_tiff(tmp_path: Path) -> Callable[..., Path]:
         return tif_path
 
     return _make_tiff
+
+
+@pytest.fixture
+def make_index_only_cvw(tmp_path: Path) -> Callable[..., Path]:
+    """Factory writing a `.cvw` file with only a header, an index of the given
+    record lengths and an empty JSON block, without any record.
+    """
+
+    def _make_index_only_cvw(
+        name: str, lengths: Sequence[int], n_columns: int = 6
+    ) -> Path:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        index = np.zeros(len(lengths), dtype=INDEX_DTYPE)
+        index["length"] = lengths
+        json_offset = HEADER_JSON_OFFSET + 8
+        header = bytearray(json_offset)
+        header[: len(CVW_MAGIC)] = CVW_MAGIC
+        header[HEADER_N_COLUMNS_OFFSET : HEADER_N_COLUMNS_OFFSET + 4] = (
+            n_columns.to_bytes(4, "little")
+        )
+        header[HEADER_N_EVENTS_OFFSET : HEADER_N_EVENTS_OFFSET + 4] = len(
+            lengths
+        ).to_bytes(4, "little")
+        header[HEADER_JSON_OFFSET:json_offset] = (json_offset + index.nbytes).to_bytes(
+            8, "little"
+        )
+        path.write_bytes(bytes(header) + index.tobytes() + b"{}")
+        return path
+
+    return _make_index_only_cvw
